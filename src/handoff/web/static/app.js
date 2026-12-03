@@ -853,6 +853,19 @@ $("#auth-form").addEventListener("submit", (event) => {
   $("#session-token").value = "";
   pending(event.submitter, loadWorkspace, false);
 });
+const proposalContent = $("#proposal-content");
+const proposalTemplate = $("#proposal-template");
+proposalTemplate.addEventListener("click", () => {
+  if (proposalContent.value) return;
+  proposalContent.value = proposalContent.placeholder + "\n";
+  proposalTemplate.disabled = true;
+  proposalContent.focus();
+  proposalContent.setSelectionRange(0, 0);
+});
+proposalContent.addEventListener("input", () => {
+  proposalTemplate.disabled = Boolean(proposalContent.value);
+});
+
 $("#new-proposal").addEventListener("click", () => {
   $("#proposal-notice").hidden = true;
   $("#proposal-form").hidden = false;
@@ -897,10 +910,15 @@ $("#refresh-doctor").addEventListener("click", (event) =>
 $("#proposal-form").addEventListener("submit", (event) => {
   event.preventDefault();
   pending(event.submitter, async () => {
+    const candidate = proposalContent.value;
     const proposal = await api("/proposals", {
       method: "POST",
-      body: { candidate: $("#proposal-content").value, source_refs: [] },
+      body: { candidate, source_refs: [] },
     });
+    if (proposalContent.value === candidate) {
+      proposalContent.value = "";
+      proposalTemplate.disabled = false;
+    }
     message("");
     showProposal(proposal);
   });

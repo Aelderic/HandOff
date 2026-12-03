@@ -214,7 +214,10 @@
       <form id="proposal-form">
         <label for="proposal-content">Markdown document</label>
         <textarea id="proposal-content" class="mono" rows="12" required placeholder="---&#10;schema_version: 1&#10;id: my-decision&#10;status: proposed&#10;applies_to: [&#34;**&#34;]&#10;---&#10;# My decision&#10;&#10;## Decision&#10;&#10;Write the rule here."></textarea>
-        <button class="button primary">Save local proposal</button>
+        <div class="actions">
+          <button type="button" id="proposal-template" class="button secondary">Use template</button>
+          <button class="button primary">Save local proposal</button>
+        </div>
       </form>
       <div id="proposal-result"></div>
     </dialog>

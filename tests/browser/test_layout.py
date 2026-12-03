@@ -236,3 +236,34 @@ def test_prepare_and_copy_brief_across_views(browser: Any, app: App) -> None:
             )
         finally:
             context.close()
+
+
+def test_proposal_template_preserves_unsaved_markdown(browser: Any, app: App) -> None:
+    with serve(app) as url:
+        page = browser.new_page()
+        try:
+            page.goto(url)
+            open_proposal = page.get_by_role("button", name="Import proposal")
+            open_proposal.click()
+            use_template = page.get_by_role("button", name="Use template")
+            editor = page.get_by_label("Markdown document")
+            use_template.click()
+            playwright.expect(editor).to_be_focused()
+            candidate = editor.input_value().replace("my-decision", "team-rule")
+            editor.fill(candidate)
+            playwright.expect(use_template).to_be_disabled()
+            page.keyboard.press("Escape")
+            open_proposal.click()
+            playwright.expect(editor).to_have_value(candidate)
+
+            page.get_by_role("button", name="Save local proposal").click()
+            playwright.expect(
+                page.get_by_role("heading", name="Local proposal saved")
+            ).to_be_visible()
+            assert app.proposals()[0]["candidate"] == candidate
+            page.keyboard.press("Escape")
+            open_proposal.click()
+            playwright.expect(editor).to_have_value("")
+            playwright.expect(use_template).to_be_enabled()
+        finally:
+            page.close()
