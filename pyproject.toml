@@ -1,0 +1,75 @@
+# Package/build metadata and shared development-tool settings.
+# Versions are pinned here and resolved in uv.lock for repeatable installations.
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "handoff-local"
+version = "0.1.0"
+description = "Share project decisions across coding agents and verify changes in each checkout."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+authors = [{name = "HandOff contributors"}]
+license-files = ["LICENSE"]
+classifiers = [
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+]
+# Runtime libraries provide validation, document parsing, path matching,
+# platform-specific storage locations and the CLI. No model SDK is required.
+dependencies = [
+  "pydantic==2.12.3", "PyYAML==6.0.3", "markdown-it-py==4.0.0",
+  "pathspec==0.12.1", "platformdirs==4.5.0", "typer==0.20.0",
+]
+
+[project.urls]
+Repository = "https://github.com/Aelderic/HandOff"
+Issues = "https://github.com/Aelderic/HandOff/issues"
+
+[project.optional-dependencies]
+# Keep the browser server optional; importing the core CLI must not load it.
+gui = ["fastapi==0.121.0", "uvicorn==0.38.0"]
+
+[dependency-groups]
+dev = [
+  "pytest==8.4.2", "hypothesis==6.142.4", "ruff==0.14.3", "mypy==1.18.2",
+  "types-PyYAML==6.0.12.20250915", "httpx==0.28.1",
+  "import-linter==2.7",
+]
+# Rendered layout checks are opt-in for development and run separately in CI.
+browser = ["playwright==1.64.1"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/handoff"]
+
+[tool.hatch.build.targets.sdist]
+# Ship examples and contributor material in source releases, alongside the package.
+include = [
+  "/src", "/tests", "/scripts", "/examples", "/docs", "/.handoff", "/.github",
+  "/.editorconfig", "/.gitignore", "/README.md", "/CONTRIBUTING.md", "/SECURITY.md", "/LICENSE",
+  "/pyproject.toml", "/uv.lock", "/install.sh",
+]
+
+[tool.pytest.ini_options]
+# HandOff's suite is here; customer-fixture tests run through explicit demo checks.
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+check_untyped_defs = true
+disallow_untyped_defs = true
+warn_unused_ignores = true
+no_implicit_optional = true
