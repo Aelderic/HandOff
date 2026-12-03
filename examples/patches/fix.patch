@@ -1,0 +1,8 @@
+--- a/customer_app/importer.py
++++ b/customer_app/importer.py
+@@ -9,4 +9,4 @@
+     reader = csv.DictReader(source)
+     if reader.fieldnames is None or not {"customer_id", "name"}.issubset(reader.fieldnames):
+         raise ValueError("CSV requires customer_id and name columns")
+-    return [{"customer_id": str(int(row["customer_id"])), "name": row["name"]} for row in reader]
++    return [{"customer_id": row["customer_id"], "name": row["name"]} for row in reader]
