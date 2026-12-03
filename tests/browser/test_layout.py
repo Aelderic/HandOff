@@ -201,3 +201,38 @@ def test_review_actions_follow_the_selected_task(browser: Any, app: App) -> None
             playwright.expect(page.locator("#check-form")).to_be_visible()
         finally:
             page.close()
+
+
+def test_prepare_and_copy_brief_across_views(browser: Any, app: App) -> None:
+    with serve(app) as url:
+        context = browser.new_context(permissions=["clipboard-read", "clipboard-write"])
+        page = context.new_page()
+        try:
+            page.goto(url)
+            page.locator("#auto-refresh").uncheck()
+            page.locator('[data-tab="task"]').click()
+            page.locator("#task-description").fill("Update customer imports")
+            page.locator("#task-paths").fill("customer_app/importer.py")
+            page.locator("#start-task-form button").click()
+            page.get_by_role("button", name="Prepare brief", exact=True).click()
+            copy = page.locator("#brief-area").get_by_role("button", name="Copy brief")
+            copy.click()
+            brief = app.briefs(app.active_task()["task_id"])[0]
+            assert page.evaluate("navigator.clipboard.readText()") == brief["text"]
+            assert not brief["deliveries"]
+
+            page.locator('[data-tab="review"]').click()
+            playwright.expect(page.locator("#check-id")).to_have_value("preserve-leading-zeros")
+            page.locator('[data-tab="history"]').click()
+            page.locator("#history-briefs > details > summary").click()
+            # Exercise the fallback for browser policies that deny clipboard writes.
+            page.evaluate("() => { navigator.clipboard.writeText = () => Promise.reject(); }")
+            page.locator("#history-briefs").get_by_role("button", name="Copy brief").click()
+            playwright.expect(page.locator("#notice")).to_contain_text("Brief selected")
+            selected = page.get_by_role("textbox", name="Brief text to copy")
+            assert (
+                selected.evaluate("el => el.value.slice(el.selectionStart, el.selectionEnd)")
+                == brief["text"]
+            )
+        finally:
+            context.close()

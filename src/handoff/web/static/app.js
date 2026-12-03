@@ -313,7 +313,7 @@ function renderTask() {
   const prepare = node(
     "button",
     "button primary",
-    "Prepare current guidance ↗",
+    "Prepare brief",
   );
   prepare.addEventListener("click", () =>
     pending(prepare, async () => {
@@ -321,12 +321,8 @@ function renderTask() {
         method: "POST",
         body: {},
       });
-      currentBriefs = await api(`/tasks/${taskId()}/briefs`);
       renderBrief(brief);
-      message(
-        "Guidance prepared. Its receipt records the exact text and captured sources.",
-        "success",
-      );
+      message("Brief ready to copy or download.", "success");
     }),
   );
   const close = node("button", "button secondary", "Close task");
@@ -336,10 +332,7 @@ function renderTask() {
       activeTask = null;
       currentBriefs = [];
       renderTask();
-      message(
-        "Task closed. The final capture and earlier evidence remain in your local history.",
-        "success",
-      );
+      message("Task closed. Find its final review in History & checks.", "success");
     }),
   );
   actions.append(prepare, close);
@@ -362,47 +355,57 @@ function renderTask() {
   else
     $("#brief-area").replaceChildren(
       empty(
-        "Your brief will appear here.",
-        "Prepare guidance to capture the current decisions and record exactly which versions were selected.",
+        "No brief prepared",
+        "Choose Prepare brief to collect the decisions for this task.",
       ),
     );
 }
-/** Display a saved brief and receipt; exports use its text rather than DOM text. */
-function renderBrief(brief, target = $("#brief-area")) {
+function copyBriefButton(brief, textElement) {
+  const button = node("button", "button secondary", "Copy brief");
+  button.type = "button";
+  button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(brief.text);
+      button.textContent = "Copied";
+      message("Brief copied. Paste it into your agent.", "success");
+    } catch {
+      if (!(textElement instanceof HTMLTextAreaElement)) {
+        const editor = node("textarea", "mono");
+        editor.setAttribute("aria-label", "Brief text to copy");
+        editor.readOnly = true;
+        editor.rows = 6;
+        editor.value = brief.text;
+        textElement.replaceWith(editor);
+        textElement = editor;
+      }
+      textElement.focus();
+      textElement.select();
+      button.textContent = "Brief selected";
+      message("Brief selected. Use your browser’s Copy command.");
+    }
+    setTimeout(() => {
+      button.textContent = "Copy brief";
+    }, 2000);
+  });
+  return button;
+}
+
+/** Display the retained brief. Copy is a local gesture; only downloads record an export. */
+function renderBrief(brief) {
   const card = node("article", "surface");
-  const heading = node("div", "task-title");
-  const states = node("div", "brief-states");
-  // The construction receipt stays immutable; delivery is a separate event trail.
-  const deliveryState =
-    !brief.delivery_state || brief.delivery_state === "prepared"
-      ? "delivery unconfirmed"
-      : brief.delivery_state;
-  states.append(badge("prepared"), badge(deliveryState));
-  heading.append(node("h2", "", "Prepared task brief"), states);
-  card.append(heading);
   const receipt = brief.receipt;
   const bytes = receipt.counters.utf8_bytes;
-  card.append(
-    node(
-      "p",
-      "",
-      "Preparation and delivery are recorded separately. Exporting a file does not establish that an agent read it.",
-    ),
+  const limit = receipt.counters.limit_utf8_bytes;
+  const count = receipt.decision_versions.length;
+  const decisionCount = count === 1 ? "1 decision" : `${count} decisions`;
+  const caption = node(
+    "p",
+    "brief-caption",
+    `${decisionCount} · ${bytes.toLocaleString()} of ${limit.toLocaleString()} bytes`,
   );
-  // A native progress element avoids inline styles under the strict local CSP.
-  const progress = node("progress");
-  // Show use of the application's hard ceiling; the receipt records any lower limit.
-  progress.max = 8000;
-  progress.value = bytes;
-  progress.setAttribute("aria-label", "Brief UTF-8 byte budget");
-  card.append(progress);
-  const caption = node("div", "brief-caption");
-  caption.append(
-    node("span", "", `${bytes.toLocaleString()} UTF-8 bytes`),
-    node("span", "", "8,000 byte hard cap"),
-  );
-  card.append(caption, node("pre", "", brief.text));
-  const exportButton = node("button", "button secondary", "↓ Export Markdown");
+  const text = node("pre", "", brief.text);
+  const actions = node("div", "actions");
+  const exportButton = node("button", "button secondary", "Download Markdown");
   exportButton.addEventListener("click", () =>
     pending(exportButton, async () => {
       const anchor = node("a");
@@ -428,23 +431,14 @@ function renderBrief(brief, target = $("#brief-area")) {
         method: "POST",
         body: { text_hash: textHash },
       });
-      currentBriefs = await api(`/tasks/${taskId()}/briefs`);
-      renderBrief(
-        currentBriefs.find((item) => item.brief_id === brief.brief_id) || {
-          ...brief,
-          delivery_state: "exported",
-        },
-      );
-      message(
-        "Markdown export requested and recorded. Agent delivery remains unconfirmed.",
-        "success",
-      );
+      message("Markdown download requested and export recorded.", "success");
     }),
   );
-  card.append(exportButton);
+  actions.append(copyBriefButton(brief, text), exportButton);
+  card.append(node("h2", "", "Prepared task brief"), caption, actions, text);
   const details = node("details", "receipt-toggle");
   details.append(
-    node("summary", "", "Inspect construction receipt and delivery events"),
+    node("summary", "", "Receipt and delivery events"),
     node(
       "pre",
       "",
@@ -456,7 +450,7 @@ function renderBrief(brief, target = $("#brief-area")) {
     ),
   );
   card.append(details);
-  target.replaceChildren(card);
+  $("#brief-area").replaceChildren(card);
 }
 /** Display recorded paths/findings without recalculating policy or check validity. */
 function renderReview(review) {
@@ -669,7 +663,11 @@ function renderHistory() {
   for (const brief of workspace.briefs) {
     const item = detail(`Brief ${brief.receipt.sequence} · ${brief.receipt.decision_versions.length} selected decisions · ${brief.delivery_state}`,
       brief.text, `brief:${brief.brief_id}`);
-    item.append(detail("Receipt and delivery events", JSON.stringify({receipt: brief.receipt, delivery_events: brief.deliveries || []}, null, 2), `receipt:${brief.brief_id}`));
+    const evidence = { receipt: brief.receipt, delivery_events: brief.deliveries || [] };
+    item.append(
+      copyBriefButton(brief, item.querySelector("pre")),
+      detail("Receipt and delivery events", JSON.stringify(evidence, null, 2), `receipt:${brief.brief_id}`),
+    );
     briefs.append(item);
   }
   renderRunList();
@@ -875,11 +873,9 @@ $("#start-task-form").addEventListener("submit", (event) => {
       body: { description: $("#task-description").value.trim(), paths },
     });
     currentBriefs = [];
+    $("#start-task-form").reset();
     renderTask();
-    message(
-      "Task started. Existing local edits are preserved in its baseline.",
-      "success",
-    );
+    message("Task started. Prepare a brief for your agent.", "success");
   });
 });
 $("#refresh-review").addEventListener("click", (event) =>
