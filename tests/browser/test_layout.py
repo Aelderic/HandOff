@@ -118,9 +118,7 @@ def test_task_and_history_layout_preserves_spacing(browser: Any, app: App, width
         page.on("pageerror", lambda error: page_errors.append(error))
         try:
             page.goto(url)
-            playwright.expect(page.locator("#connection")).to_contain_text(
-                "Local workspace connected"
-            )
+            playwright.expect(page.locator("#connection")).to_contain_text("Connected locally")
             # Explicit refreshes isolate each state transition from the polling timer.
             page.locator("#auto-refresh").uncheck()
             page.locator('[data-tab="history"]').click()

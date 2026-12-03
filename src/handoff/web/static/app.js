@@ -135,98 +135,88 @@ function badge(value) {
     String(value || "unknown").replaceAll("_", " "),
   );
 }
-/** Return a reusable empty-state element from its title and explanation. */
 function empty(title, description) {
   const result = node("div", "empty-state");
-  result.append(
-    node("span", "large-symbol", "▤"),
-    node("h3", "", title),
-    node("p", "", description),
-  );
+  result.append(node("h3", "", title), node("p", "", description));
   return result;
 }
 
-// Render application responses; selection, coverage, and trust rules stay on the
-// server so switching between browser and CLI does not change their answers.
-// This view reads library/localProposals and the search box, then replaces cards.
+function decisionRow(title, description, path, state, open) {
+  const row = node("button", "decision-card");
+  row.type = "button";
+  const icon = node("span", "record-icon");
+  const arrow = node("span", "record-open", "→");
+  icon.setAttribute("aria-hidden", "true");
+  arrow.setAttribute("aria-hidden", "true");
+  const body = node("span", "record-body");
+  body.append(
+    node("strong", "record-title", title),
+    node("span", "record-excerpt", description),
+    node("code", "card-path", path),
+  );
+  row.append(icon, body, badge(state), arrow);
+  row.addEventListener("click", open);
+  return row;
+}
+
 function renderDecisions() {
   const query = $("#decision-search").value.trim().toLowerCase();
   const items = library.filter((record) =>
-    JSON.stringify(record).toLowerCase().includes(query),
+    [record.title, record.id, record.path, record.raw_text, ...record.applies_to]
+      .some((text) => text?.toLowerCase().includes(query)),
   );
   const target = $("#decisions-list");
   target.replaceChildren();
   for (const record of items) {
-    const card = node("button", "decision-card");
-    card.type = "button";
-    const top = node("div", "card-top");
-    top.append(node("span", "record-icon", "▤"), badge(record.effective_state));
-    const footer = node("div", "card-path");
-    footer.append(
-      node("span", "", "⌘"),
-      node("code", "", record.applies_to.join(", ") || record.path),
-      node("span", "", "↗"),
+    const [firstPath, ...otherPaths] = record.applies_to;
+    const scope = otherPaths.length ? `${firstPath} · ${otherPaths.length} more` : firstPath;
+    const row = decisionRow(
+      record.title,
+      record.protected_text,
+      scope || record.path,
+      record.effective_state,
+      () => showDecision(record),
     );
-    card.append(
-      top,
-      node("h3", "", record.title),
-      node("p", "", record.protected_text),
-      footer,
-    );
-    card.addEventListener("click", () => showDecision(record));
-    target.append(card);
+    target.append(row);
   }
-  if (!items.length)
-    target.append(
-      empty(
-        query ? "No matching decisions" : "The next decision starts here.",
-        query
-          ? "Try another rule, identifier, or project path."
-          : "Add reviewed schema 1 Markdown records to your configured decision directory, or import a local proposal.",
-      ),
-    );
+  if (!items.length) {
+    const title = query ? "No matching decisions" : "No shared decisions yet";
+    const help = query
+      ? "Try a different title, rule, or file path."
+      : "Import a proposal to draft your first decision, or pull one from a teammate.";
+    target.append(empty(title, help));
+  }
+
   const accepted = library.filter(
     (record) => record.effective_state === "accepted",
   );
-  $("#decision-count").textContent = library.length;
   $("#library-count").textContent = library.length;
   $("#accepted-count").textContent = accepted.length;
   $("#global-count").textContent = accepted.filter((record) =>
     record.applies_to.includes("**"),
   ).length;
-  // Count a configured check once even when several decisions reference it.
   $("#check-count").textContent = new Set(
     accepted.flatMap((record) => record.checks),
   ).size;
-  const drafts = localProposals.filter(
-    (proposal) => proposal.status === "draft",
-  );
+
+  const drafts = localProposals.filter((proposal) => proposal.status === "draft");
   $("#local-proposals").hidden = !drafts.length;
   $("#proposal-count").textContent = drafts.length;
   const proposals = $("#proposals-list");
   proposals.replaceChildren();
-  drafts.forEach((proposal) => {
-    const card = node("button", "decision-card");
-    card.type = "button";
-    const top = node("div", "card-top");
-    top.append(node("span", "record-icon", "▤"), badge("proposed"));
-    card.append(
-      top,
-      node("h3", "", proposal.decision_id || "Local proposal"),
-      node(
-        "p",
-        "",
-        "A private draft. Inspect the complete document before publishing it into the working tree.",
-      ),
-      node("code", "card-path", proposal.proposal_id),
+  for (const draft of drafts) {
+    const row = decisionRow(
+      draft.decision_id || "Local proposal",
+      "Review this draft before publishing it to your checkout.",
+      draft.proposal_id,
+      "proposed",
+      () => {
+        showProposal(draft);
+        $("#proposal-dialog").showModal();
+      },
     );
-    card.addEventListener("click", () => {
-      $("#proposal-content").value = proposal.candidate;
-      showProposal(proposal);
-      $("#proposal-dialog").showModal();
-    });
-    proposals.append(card);
-  });
+    proposals.append(row);
+  }
 }
 /** Open the complete application-supplied decision record for inspection. */
 function showDecision(record) {
@@ -682,6 +672,21 @@ function renderLiveReview() {
     target.append(history);
   }
 }
+function renderCheckChoices() {
+  const select = $("#check-id");
+  const selected = select.value;
+  const ids = Object.keys(workspace.configuration?.checks || {}).sort();
+  select.replaceChildren(...ids.map((id) => new Option(id, id)));
+  if (!ids.length) {
+    const label = workspace.configuration ? "No checks configured" : "Configuration unavailable";
+    select.add(new Option(label, ""));
+  }
+  if (ids.includes(selected)) select.value = selected;
+  select.disabled = !ids.length;
+  $("#check-form button").hidden = !ids.length;
+  $("#check-help").hidden = !ids.length;
+}
+
 function renderWorkspace(data) {
   workspace = data;
   activeTask = data.active_task;
@@ -696,6 +701,7 @@ function renderWorkspace(data) {
     library = data.decisions;
   }
   updateView("decisions", [library, localProposals], [$("#decisions-list"), $("#proposals-list")], renderDecisions);
+  updateView("check-choices", data.configuration?.checks ?? null, [], renderCheckChoices);
   $("#project-name").textContent = data.root.split("/").filter(Boolean).at(-1);
   updateView("task", [activeTask, currentBriefs], [$("#active-task-card"), $("#brief-area")], renderTask);
   const taskSummary = $("#task-run-summary");
@@ -715,7 +721,10 @@ function renderWorkspace(data) {
     [$("#history-task-detail"), $("#run-list"), $("#history-briefs")], renderHistory);
   updateView("review", [data.selected_task, data.review, data.check_runs], [$("#review-area"), $("#check-result")], renderLiveReview);
   $("#auth-panel").hidden = true;
-  $("#connection").replaceChildren(node("span", "small-dot"), document.createTextNode("Local workspace connected"));
+  $("#connection").replaceChildren(
+    node("span", "small-dot"),
+    document.createTextNode("Connected locally"),
+  );
   $("#connection").classList.remove("error");
 }
 /** One read-only request at a time. Background updates never overwrite form drafts. */
@@ -775,11 +784,11 @@ function scheduleRefresh() {
 // User gestures invoke mutations explicitly. Tab navigation never starts a
 // verifier or takes an authoritative project review capture.
 // IDs and data-tab values below are the wiring points declared in index.html.
-document
-  .querySelectorAll("[data-tab]")
-  .forEach((button) =>
-    button.addEventListener("click", () => switchTab(button.dataset.tab)),
-  );
+for (const button of document.querySelectorAll("[data-tab], [data-go]")) {
+  button.addEventListener("click", () => {
+    switchTab(button.dataset.tab || button.dataset.go);
+  });
+}
 $("#home-button").addEventListener("click", () => switchTab("decisions"));
 document
   .querySelectorAll(".close-dialog")

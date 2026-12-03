@@ -124,7 +124,7 @@ def test_source_rendering_and_session_bootstrap_assets(client: TestClient) -> No
     # Inspect served assets for these contracts; this is not a browser interaction test.
     page = client.get("/")
     assert page.status_code == 200
-    assert "Decisions that carry forward" in page.text
+    assert 'id="panel-decisions"' in page.text
     script = client.get("/static/app.js")
     assert script.status_code == 200
     assert "history.replaceState" in script.text
