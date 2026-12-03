@@ -43,6 +43,10 @@ dev = [
 # Rendered layout checks are opt-in for development and run separately in CI.
 browser = ["playwright==1.64.1"]
 
+[project.scripts]
+# Installing the package creates `handoff`, which calls this Python function.
+handoff = "handoff.cli:main"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/handoff"]
 

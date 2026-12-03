@@ -1,0 +1,303 @@
+"""Check CLI output, exact exports, retries and error handling in child processes."""
+
+import fcntl
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from handoff.application import App
+
+EXAMPLE = Path(__file__).resolve().parents[2] / "examples/customer-project"
+
+
+@pytest.fixture
+def checkout(tmp_path: Path) -> tuple[Path, Path]:
+    """Copy the customer example into a fresh repository with separate private storage."""
+    root = tmp_path / "checkout"
+    shutil.copytree(EXAMPLE, root)
+    subprocess.run(
+        ["git", "-C", str(root), "init", "--initial-branch=main"], check=True, capture_output=True
+    )
+    return root, tmp_path / "private-state"
+
+
+def command(root: Path, state: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    """Run the CLI in a child process against explicit test-only checkout and storage paths."""
+    env = {key: value for key, value in os.environ.items() if key != "HANDOFF_STATE_DIR"}
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "handoff",
+            "--root",
+            str(root),
+            "--state-dir",
+            str(state),
+            *arguments,
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=20,
+    )
+
+
+def test_help_and_version_work_outside_git_without_gui_import(tmp_path: Path) -> None:
+    for argument in ("--help", "--version"):
+        result = subprocess.run(
+            [sys.executable, "-m", "handoff", argument],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert result.returncode == 0, result.stderr
+        assert "HandOff" in result.stdout or "handoff" in result.stdout
+    lazy = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys;import handoff.cli;assert 'fastapi' not in sys.modules;assert 'uvicorn' not in sys.modules",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert lazy.returncode == 0, lazy.stderr
+
+
+def test_preview_is_read_only_and_init_is_repeatable(checkout: tuple[Path, Path]) -> None:
+    root, state = checkout
+    config = root / ".handoff/config.toml"
+    original = config.read_bytes()
+    preview = command(root, state, "init", "--preview")
+    assert preview.returncode == 0, preview.stderr
+    assert json.loads(preview.stdout)["config"] == "preserve existing"
+    assert not state.exists()
+    first = command(root, state, "init")
+    second = command(root, state, "init")
+    assert first.returncode == second.returncode == 0
+    assert config.read_bytes() == original
+    assert json.loads(second.stdout)["effective"] == 1
+
+
+def test_cli_errors_are_bounded_json_on_stderr(checkout: tuple[Path, Path]) -> None:
+    root, state = checkout
+    missing = command(root, state, "prepare")
+    assert missing.returncode == 1
+    assert not missing.stdout
+    assert json.loads(missing.stderr)["error"]["code"] == "not_found"
+    assert "Traceback" not in missing.stderr
+    (root / "docs/decisions/customer-identifiers.md").write_text("invalid current decision")
+    invalid = command(root, state, "decision", "validate")
+    assert invalid.returncode == 1
+    assert json.loads(invalid.stderr)["error"]["code"] == "invalid_decision_set"
+    assert "Traceback" not in invalid.stderr
+
+
+@pytest.mark.parametrize(
+    ("arguments", "detail"),
+    [
+        (("hook", "--unknown-option"), "No such option"),
+        (("hook", "unexpected-argument"), "Got unexpected extra argument"),
+        (("--unknown-option", "hook"), "No such option"),
+        (("--root",), "requires an argument"),
+        (("--state-dir",), "requires an argument"),
+        (("task", "start"), "Missing argument"),
+    ],
+)
+def test_cli_usage_errors_keep_diagnostics_without_blocking_exit_code(
+    checkout: tuple[Path, Path], arguments: tuple[str, ...], detail: str
+) -> None:
+    root, state = checkout
+    result = command(root, state, *arguments)
+    assert result.returncode == 1, result.stderr
+    assert not result.stdout
+    assert "Error" in result.stderr
+    assert detail in result.stderr
+    assert "Traceback" not in result.stderr
+    assert not state.exists()
+
+
+@pytest.mark.parametrize("arguments", [("hook",), ("task", "start", "Check privacy")])
+def test_unexpected_errors_keep_tracebacks_without_dumping_private_locals(
+    checkout: tuple[Path, Path], arguments: tuple[str, ...]
+) -> None:
+    root, state = checkout
+    sentinel = "private-prompt-4b9bc316-must-not-appear-in-traceback"
+    # An uncaught subprocess exception reaches Typer's real sys.excepthook;
+    # CliRunner would catch it before the terminal traceback is rendered.
+    script = """
+import json
+import sys
+
+from handoff.adapters import claude_code
+from handoff.application import App
+from handoff.cli import main
+
+def unexpected_hook_failure(app, event, delivery_receipts=None):
+    private_prompt = event["prompt"]
+    raise RuntimeError("Deliberate unexpected CLI failure")
+
+def unexpected_task_failure(self, *args, **kwargs):
+    private_prompt = json.load(sys.stdin)["prompt"]
+    raise RuntimeError("Deliberate unexpected CLI failure")
+
+claude_code.handle_event = unexpected_hook_failure
+App.start_task = unexpected_task_failure
+main()
+"""
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"HANDOFF_STATE_DIR", "PYTHONPATH", "PYTHONHOME", "_TYPER_STANDARD_TRACEBACK"}
+    }
+    environment.update({"NO_COLOR": "1", "COLUMNS": "240", "TERM": "dumb"})
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            script,
+            "--root",
+            str(root),
+            "--state-dir",
+            str(state),
+            *arguments,
+        ],
+        input=json.dumps(
+            {
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "private-traceback",
+                "cwd": str(root),
+                "prompt": sentinel,
+            }
+        ),
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=20,
+    )
+    assert result.returncode == 1
+    assert not result.stdout
+    assert "Traceback" in result.stderr
+    assert "RuntimeError: Deliberate unexpected CLI failure" in result.stderr
+    assert "unexpected_hook_failure" in result.stderr or "unexpected_task_failure" in result.stderr
+    assert sentinel not in result.stderr
+    assert "private_prompt" not in result.stderr
+
+
+def test_cli_start_retry_and_exact_export_keep_receipt_separate(
+    checkout: tuple[Path, Path], tmp_path: Path
+) -> None:
+    # The request ID makes task creation repeatable. Export only instruction bytes;
+    # the receipt and delivery event remain in local history.
+    root, state = checkout
+    args = (
+        "task",
+        "start",
+        "Edit importer",
+        "--path",
+        "customer_app/importer.py",
+        "--request-id",
+        "cli-start-once",
+    )
+    first = command(root, state, *args)
+    second = command(root, state, *args)
+    assert first.returncode == second.returncode == 0
+    assert json.loads(first.stdout)["task_id"] == json.loads(second.stdout)["task_id"]
+    export = tmp_path / "exact-brief.md"
+    prepared = command(root, state, "prepare", "--receipt", "--export", str(export))
+    assert prepared.returncode == 0, prepared.stderr
+    brief = json.loads(prepared.stdout)
+    assert export.read_bytes() == brief["text"].encode()
+    retained = App(root, state_dir=state).briefs()[0]
+    assert retained["receipt"] == brief["receipt"]
+    assert retained["delivery_state"] == "exported"
+    existing = command(root, state, "prepare", "--export", str(export))
+    assert existing.returncode == 1
+    assert json.loads(existing.stderr)["error"]["code"] == "save_conflict"
+    assert export.read_bytes() == brief["text"].encode()
+
+
+def test_cli_untrusted_run_does_not_execute_and_trusted_retry_reuses_result(
+    checkout: tuple[Path, Path],
+) -> None:
+    # The shared check name grants no execution permission. After local approval,
+    # retry the same request and require the original run rather than a second test.
+    root, state = checkout
+    assert command(root, state, "task", "start", "Check importer").returncode == 0
+    untrusted = command(root, state, "check", "run", "preserve-leading-zeros")
+    assert untrusted.returncode == 1
+    assert json.loads(untrusted.stderr)["error"]["code"] == "untrusted_check"
+    assert not App(root, state_dir=state).db.rows("SELECT run_id FROM check_runs")
+    assert command(root, state, "check", "trust", "preserve-leading-zeros").returncode == 0
+    args = ("check", "run", "preserve-leading-zeros", "--request-id", "cli-check-once")
+    one = command(root, state, *args)
+    two = command(root, state, *args)
+    assert one.returncode == two.returncode == 0, (one.stderr, two.stderr)
+    first, second = json.loads(one.stdout), json.loads(two.stdout)
+    assert first["run_id"] == second["run_id"]
+    assert first["verdict"] == second["verdict"] == "passed"
+    assert second["freshness"] == "matches_recorded_inputs"
+    assert len(App(root, state_dir=state).db.rows("SELECT run_id FROM check_runs")) == 1
+
+
+@pytest.mark.parametrize("fresh_state", [True, False])
+def test_installed_hook_deadline_covers_application_construction_lock(
+    checkout: tuple[Path, Path], fresh_state: bool
+) -> None:
+    root, state = checkout
+    if not fresh_state:
+        App(root, state_dir=state)
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    database_exists = (state / "state.sqlite3").exists()
+    assert database_exists is not fresh_state
+    executable = Path(sys.executable).with_name("handoff")
+    assert executable.is_file(), "The installed console entry point must be tested"
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"HANDOFF_STATE_DIR", "PYTHONPATH", "PYTHONHOME"}
+    }
+    event = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "locked-construction",
+        "cwd": str(root),
+        "prompt": "Continue the recorded task.",
+    }
+    with (state / "state.lock").open("a+b") as lock:
+        # Hold the actual cross-process lock through response collection. A hook
+        # cannot pass this test by waiting for construction's normal five-second wait.
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        started = time.monotonic()
+        process = subprocess.Popen(
+            [str(executable), "--root", str(root), "--state-dir", str(state), "hook"],
+            cwd=root.parent,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=environment,
+        )
+        try:
+            stdout, stderr = process.communicate(json.dumps(event), timeout=4.9)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate(timeout=5)
+        elapsed = time.monotonic() - started
+        assert elapsed < 5, "The hook must leave margin under the installed host timeout"
+        assert process.returncode == 0, stderr
+        response = json.loads(stdout)
+        assert "systemMessage" in response
+        assert "degraded" in response["systemMessage"].lower()
+        assert "HandOff:" in stderr
+        assert "Traceback" not in stderr
+        assert (state / "state.sqlite3").exists() == database_exists
