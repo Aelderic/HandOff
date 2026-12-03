@@ -7,16 +7,21 @@ no listening browser server or external service is required.
 import io
 import json
 import shutil
+import socket
 import subprocess
 import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
+from typer.testing import CliRunner
 
 from handoff.adapters.claude_code import run_hook
 from handoff.application import App
+from handoff.cli import cli
+from handoff.domain.errors import HandOffError
 from handoff.web.app import CheckWorker, create_app
 
 # Fixed test-only values let the in-process client exercise authentication and
@@ -351,3 +356,35 @@ def test_check_logs_are_authenticated_bounded_and_confined(app: App, client: Tes
     outside.write_text("Must not be exposed")
     log.symlink_to(outside)
     assert client.get(route, headers=auth()).status_code == 422
+
+
+def test_ui_uses_its_own_listener_before_issuing_a_session_link(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    create_server = socket.create_server
+    with create_server(("127.0.0.1", 0)) as occupied:
+        busy_port = occupied.getsockname()[1]
+        served_ports = []
+
+        def listen(address: tuple[str, int]) -> socket.socket:
+            host, port = address
+            return create_server((host, busy_port if port == 8765 else port))
+
+        def serve(server: uvicorn.Server, sockets: list[socket.socket]) -> None:
+            served_ports.append(sockets[0].getsockname()[1])
+            assert server.config.port == served_ports[0]
+
+        monkeypatch.setattr(socket, "create_server", listen)
+        monkeypatch.setattr(uvicorn.Server, "run", serve)
+        args = ["--root", str(app.root), "--state-dir", str(app.state_dir), "ui", "--no-open"]
+        runner = CliRunner()
+        pinned = runner.invoke(cli, [*args, "--port", str(busy_port)])
+        assert isinstance(pinned.exception, HandOffError)
+        assert "in use" in str(pinned.exception)
+        assert "#token=" not in pinned.output
+        assert not served_ports
+
+        automatic = runner.invoke(cli, args)
+        assert automatic.exit_code == 0, automatic.exception
+        assert len(served_ports) == 1 and served_ports[0] != busy_port
+        assert f"http://127.0.0.1:{served_ports[0]}/#token=" in automatic.output

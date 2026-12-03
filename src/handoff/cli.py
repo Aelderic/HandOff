@@ -360,42 +360,62 @@ def history_delete(
     output(delete_history(app_for(ctx).db, confirmed=confirm))
 
 
-@cli.command()
+@cli.command(rich_help_panel="Workspace")
 def ui(
     ctx: typer.Context,
-    port: Annotated[int, typer.Option(min=1024, max=65535)] = 8765,
+    port: Annotated[
+        int | None,
+        typer.Option(
+            min=1024, max=65535, help="Use a specific local port. Defaults to 8765 if available."
+        ),
+    ] = None,
     open_browser: Annotated[bool, typer.Option("--open/--no-open")] = True,
 ) -> None:
-    """Run the authenticated browser interface on loopback for this checkout."""
-    # Lazy imports keep the CLI and core package usable without the optional GUI extra.
+    """Open this checkout in a private browser session. Stop it with Ctrl-C."""
+    import errno
+    import socket
+    import webbrowser
+
     try:
         import uvicorn
 
         from handoff.web.app import create_app
     except ImportError as exc:
         raise HandOffError(
-            "The GUI extra is missing. From the HandOff checkout, run "
-            "uv sync --locked --all-extras, or reinstall the local package with its [gui] extra."
+            "Install HandOff with its [gui] extra to use the browser interface."
         ) from exc
-    app = app_for(ctx)
-    # Generate a per-launch credential from 32 random bytes; do not reuse project
-    # data or a fixed password. token_urlsafe makes it suitable for the launch URL.
-    token = secrets.token_urlsafe(32)
-    # URL fragments stay in the browser rather than being sent in HTTP requests.
-    # The client reads this token into memory and removes it from the address bar.
-    url = f"http://127.0.0.1:{port}/#token={token}"
-    typer.echo(f"Private local browser session: {url}")
-    if open_browser:
-        import webbrowser
 
-        webbrowser.open(url)
-    uvicorn.run(
-        create_app(app, token, port),
-        host="127.0.0.1",
-        port=port,
-        access_log=False,
-        log_level="warning",
-    )
+    host = "127.0.0.1"
+    try:
+        listener = socket.create_server((host, port or 8765))
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        if port is not None:
+            raise HandOffError(
+                f"Port {port} is in use. Omit --port to use an available port."
+            ) from exc
+        listener = socket.create_server((host, 0))
+
+    # Reserve the port before sharing a session link. Another checkout may be
+    # running its own UI, and each credential belongs to exactly one listener.
+    with listener:
+        bound_port = listener.getsockname()[1]
+        token = secrets.token_urlsafe(32)
+        server = uvicorn.Server(
+            uvicorn.Config(
+                create_app(app_for(ctx), token, bound_port),
+                host=host,
+                port=bound_port,
+                access_log=False,
+                log_level="warning",
+            )
+        )
+        url = f"http://{host}:{bound_port}/#token={token}"
+        typer.echo(f"Private local browser session: {url}")
+        if open_browser:
+            webbrowser.open(url)
+        server.run(sockets=[listener])
 
 
 def main() -> None:
