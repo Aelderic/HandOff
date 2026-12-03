@@ -180,6 +180,13 @@ def test_review_actions_follow_the_selected_task(browser: Any, app: App) -> None
         try:
             page.goto(url)
             page.locator('[data-tab="history"]').click()
+            page.go_back()
+            playwright.expect(page.locator('[data-tab="decisions"]')).to_have_attribute(
+                "aria-current", "page"
+            )
+            page.go_forward()
+            playwright.expect(page.locator("#panel-history")).to_be_visible()
+            assert url.split("#token=")[1] not in page.url
             page.locator("#history-task-select").select_option(closed["task_id"])
             page.locator('[data-tab="review"]').click()
             playwright.expect(page.locator("#review-observation")).to_contain_text("First task")

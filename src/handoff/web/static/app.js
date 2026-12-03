@@ -6,9 +6,10 @@
 const $ = (selector) => document.querySelector(selector);
 // The fragment bootstraps this page only. Remove it from browser history and
 // keep the credential in memory rather than persistent browser storage.
-const fragment = new URLSearchParams(location.hash.slice(1));
-let credential = fragment.get("token") || "";
-history.replaceState(null, "", location.pathname + location.search);
+let credential = new URLSearchParams(location.hash.slice(1)).get("token") || "";
+if (credential) {
+  history.replaceState(null, "", location.pathname + location.search);
+}
 // Polling observes current inputs without retaining captures or performing actions.
 let library = [],
   localProposals = [],
@@ -45,7 +46,7 @@ function message(text, kind = "") {
   }
 }
 /** Return an action promise, displaying failures and restoring the disabled button. */
-function pending(button, work) {
+function pending(button, work, refresh = true) {
   actionsInProgress += 1;
   button.disabled = true;
   return Promise.resolve()
@@ -54,27 +55,51 @@ function pending(button, work) {
     .finally(() => {
       button.disabled = false;
       actionsInProgress -= 1;
-      loadWorkspace();
+      if (refresh) loadWorkspace();
     });
 }
-/** Select a panel by its tab key without reloading the in-memory session. */
-function switchTab(tab) {
-  document.querySelectorAll(".panel").forEach((panel) => {
-    panel.hidden = panel.id !== `panel-${tab}`;
-  });
-  document
-    .querySelectorAll("[data-tab]")
-    .forEach((button) =>
-      button.classList.toggle("active", button.dataset.tab === tab),
-    );
-  $("#breadcrumb-current").textContent = {
-    decisions: "Decisions",
-    task: "Current task",
-    review: "Change review",
-    history: "History & checks",
-    settings: "Settings",
-  }[tab];
-  $("#main").focus({ preventScroll: true });
+const viewNames = {
+  decisions: "Decisions",
+  task: "Current task",
+  review: "Change review",
+  history: "History & checks",
+  settings: "Settings",
+};
+
+function currentView() {
+  const view = location.hash.slice(1);
+  return Object.hasOwn(viewNames, view) ? view : "decisions";
+}
+
+function showView(focus = true) {
+  const view = currentView();
+  for (const panel of document.querySelectorAll(".panel")) {
+    panel.hidden = !credential || panel.id !== `panel-${view}`;
+  }
+  for (const button of document.querySelectorAll("[data-tab]")) {
+    const active = button.dataset.tab === view;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
+  $("#breadcrumb-current").textContent = viewNames[view];
+  document.title = `${viewNames[view]} · HandOff`;
+  if (focus) {
+    for (const dialog of document.querySelectorAll("dialog[open]")) {
+      dialog.close();
+    }
+    message("");
+    const target = credential ? $(`#panel-${view} h1`) : $("#session-token");
+    if (credential) target.tabIndex = -1;
+    target.focus();
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
+}
+
+function switchTab(view) {
+  if (!Object.hasOwn(viewNames, view)) return;
+  if (view !== currentView()) history.pushState(null, "", `#${view}`);
+  showView();
 }
 /** Resolve JSON from a /api/v1-relative route, or throw a displayable Error.
  * Options carry the method, optional payload and repeat-safe mutation identity. */
@@ -110,6 +135,7 @@ async function api(route, { method = "GET", body, repeatSafe = false } = {}) {
     if (response.status === 401) {
       credential = "";
       $("#auth-panel").hidden = false;
+      showView(false);
       $("#connection").classList.add("error");
     }
     const error = data.error;
@@ -720,7 +746,10 @@ function renderWorkspace(data) {
   updateView("history", [data.tasks, data.selected_task, data.briefs, data.check_runs, data.review, $("#run-status-filter").value],
     [$("#history-task-detail"), $("#run-list"), $("#history-briefs")], renderHistory);
   updateView("review", [data.selected_task, data.review, data.check_runs], [$("#review-area"), $("#check-result")], renderLiveReview);
-  $("#auth-panel").hidden = true;
+  if (!$("#auth-panel").hidden) {
+    $("#auth-panel").hidden = true;
+    showView(false);
+  }
   $("#connection").replaceChildren(
     node("span", "small-dot"),
     document.createTextNode("Connected locally"),
@@ -789,6 +818,12 @@ for (const button of document.querySelectorAll("[data-tab], [data-go]")) {
     switchTab(button.dataset.tab || button.dataset.go);
   });
 }
+$(".skip-link").addEventListener("click", (event) => {
+  event.preventDefault();
+  $("#main").focus();
+});
+window.addEventListener("popstate", () => showView());
+showView(false);
 $("#home-button").addEventListener("click", () => switchTab("decisions"));
 document
   .querySelectorAll(".close-dialog")
@@ -797,7 +832,7 @@ document
   );
 $("#decision-search").addEventListener("input", renderDecisions);
 $("#refresh-workspace").addEventListener("click", (event) =>
-  pending(event.currentTarget, loadWorkspace),
+  pending(event.currentTarget, loadWorkspace, false),
 );
 $("#auto-refresh").addEventListener("change", () => {
   $("#sync-status").textContent = $("#auto-refresh").checked ? "Live updates enabled" : "Live updates paused";
@@ -818,7 +853,7 @@ $("#auth-form").addEventListener("submit", (event) => {
   event.preventDefault();
   credential = $("#session-token").value.trim();
   $("#session-token").value = "";
-  pending(event.submitter, loadWorkspace);
+  pending(event.submitter, loadWorkspace, false);
 });
 $("#new-proposal").addEventListener("click", () => {
   $("#proposal-notice").hidden = true;
@@ -872,7 +907,6 @@ $("#proposal-form").addEventListener("submit", (event) => {
     });
     message("");
     showProposal(proposal);
-    await loadWorkspace();
   });
 });
 /** Show a saved local draft; only its explicit Publish action writes the repository. */
@@ -903,7 +937,6 @@ function showProposal(proposal) {
         node("h2", "", "Published into your working tree"),
         node("pre", "", JSON.stringify(result, null, 2)),
       );
-      await loadWorkspace();
     }),
   );
   card.append(publish);
