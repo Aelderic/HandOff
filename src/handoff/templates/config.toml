@@ -1,0 +1,16 @@
+# Shared project settings copied by `handoff init`. Trust and task history stay local.
+schema_version = 1
+# Search these project-relative directories for decision Markdown documents.
+decision_dirs = ["docs/decisions"]
+
+[brief]
+# Limit the entire instruction text in UTF-8 bytes, not tokens; lower limits are allowed.
+max_utf8_bytes = 8000
+
+# Checks run only after local approval of their exact execution definition.
+# Name source packages and exact unittest methods, rather than shell commands.
+# [checks.example]
+# runner = "stdlib-unittest"
+# source_packages = ["your_package"]
+# test_ids = ["tests.test_example.ExampleTests.test_rule"]
+# timeout_seconds = 30

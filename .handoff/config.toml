@@ -1,0 +1,5 @@
+schema_version = 1
+decision_dirs = ["docs/decisions"]
+
+[brief]
+max_utf8_bytes = 8000
