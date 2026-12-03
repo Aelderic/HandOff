@@ -1,0 +1,37 @@
+# Reproducing the example and benchmarks
+
+## Two-clone demo
+
+Run from the HandOff source repository. The demo creates a local remote and two
+working copies under a new temporary directory, then prints a JSON record.
+
+```sh
+uv run --locked --all-extras python scripts/demo.py
+```
+
+Inspect `missing_initial_guidance`, the failed and corrected check verdicts, and
+the corrected run's freshness before and after a later edit. To choose where
+the demo saves the repositories and observations, pass `--output DIRECTORY`.
+[Demo source](../scripts/demo.py)
+
+## Local benchmarks
+
+```sh
+uv run --locked --all-extras python scripts/benchmark.py \
+  --counts 100 1000 --repeats 3 --output benchmark-results.json
+```
+
+The benchmark generates controlled workloads and records timings, environment,
+failures, and storage growth. Compare runs using the same interpreter, workload
+and revision. Inspect the output before sharing machine details. These measures
+cover local program overhead. Measuring agent completion quality or team time
+savings requires a separate trial. [Benchmark source](../scripts/benchmark.py)
+
+## Live Claude Code integration
+
+Use a disposable Git checkout of the customer example. Run `handoff init --claude`,
+start a task scoped to `customer_app/reports.py`, then use Claude Code to edit
+`customer_app/importer.py`. Check that the adapter supplies the identifier rule
+and that the review records its absence from the initial brief. Record the host
+version and HandOff revision alongside the result. The automated hook contracts
+exercise representative events independently of the live host.
