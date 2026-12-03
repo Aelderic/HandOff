@@ -122,11 +122,10 @@ def test_task_and_history_layout_preserves_spacing(browser: Any, app: App, width
             # Explicit refreshes isolate each state transition from the polling timer.
             page.locator("#auto-refresh").uncheck()
             page.locator('[data-tab="history"]').click()
-            assert_separated(
-                page.locator("#history-task-detail > .empty-state"),
-                page.get_by_role("heading", name="Recorded check runs", exact=True).locator(".."),
-            )
-            assert_history_spacing(page)
+            playwright.expect(page.get_by_role("heading", name="No tasks yet")).to_be_visible()
+            playwright.expect(page.locator("#history-task-select")).to_be_hidden()
+            page.locator("#history-empty").get_by_role("button", name="Go to current task").click()
+            playwright.expect(page.locator("#start-task-form")).to_be_visible()
             assert_panels_fit(page)
 
             # Valid task text and real filenames can contain uninterrupted identifiers.

@@ -610,6 +610,8 @@ function renderRunList() {
 }
 function renderHistory() {
   const tasks = workspace.tasks;
+  $("#history-empty").hidden = tasks.length > 0;
+  $("#history-records").hidden = tasks.length === 0;
   const select = $("#history-task-select");
   const choices = signature(tasks);
   if (select.dataset.choices !== choices) {
@@ -657,7 +659,7 @@ function renderHistory() {
     if (task.state === "closed") card.append(node("p", "observation-note", "This task is closed. Its final review below is frozen at closure; run cards assess freshness against the current project."));
     if (workspace.review) card.append(detail(task.state === "closed" ? "Inspect saved final review" : "Inspect current task assessment", JSON.stringify(workspace.review, null, 2), `review:${task.task_id}`));
     target.append(card);
-  } else target.append(empty("No task history yet", "Start an explicit task to capture a baseline and begin retaining evidence."));
+  }
   const briefs = $("#history-briefs");
   briefs.replaceChildren(node("h2", "", `Retained guidance · ${workspace.briefs.length}`));
   for (const brief of workspace.briefs) {

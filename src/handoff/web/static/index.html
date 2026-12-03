@@ -159,26 +159,33 @@
           <div class="page-heading">
             <div><h1>Task history</h1><p>Revisit briefs, saved reviews, and check results from this checkout.</p></div>
           </div>
-          <div class="history-toolbar">
-            <div>
-              <label for="history-task-select">Task</label>
-              <select id="history-task-select"><option value="">No tasks recorded yet</option></select>
-            </div>
-            <div>
-              <label for="run-status-filter">Check result</label>
-              <select id="run-status-filter">
-                <option value="all">All results</option>
-                <option value="failed">Failed</option>
-                <option value="passed">Passed</option>
-                <option value="execution_error">Execution errors</option>
-              </select>
-            </div>
+          <div id="history-empty" class="empty-state" hidden>
+            <h2>No tasks yet</h2>
+            <p>Start your first task to keep its briefs, reviews, and check results here.</p>
+            <button type="button" class="button secondary" data-go="task">Go to current task</button>
           </div>
-          <div id="history-summary" class="summary-metrics"></div>
-          <div id="history-task-detail"></div>
-          <div class="section-toolbar"><h2>Recorded check runs</h2></div>
-          <div id="run-list"></div>
-          <div id="history-briefs"></div>
+          <div id="history-records" hidden>
+            <div class="history-toolbar">
+              <div>
+                <label for="history-task-select">Task</label>
+                <select id="history-task-select"><option value="">No tasks recorded yet</option></select>
+              </div>
+              <div>
+                <label for="run-status-filter">Check result</label>
+                <select id="run-status-filter">
+                  <option value="all">All results</option>
+                  <option value="failed">Failed</option>
+                  <option value="passed">Passed</option>
+                  <option value="execution_error">Execution errors</option>
+                </select>
+              </div>
+            </div>
+            <div id="history-summary" class="summary-metrics"></div>
+            <div id="history-task-detail"></div>
+            <div class="section-toolbar"><h2>Recorded check runs</h2></div>
+            <div id="run-list"></div>
+            <div id="history-briefs"></div>
+          </div>
         </section>
 
         <section id="panel-settings" class="panel" hidden>
