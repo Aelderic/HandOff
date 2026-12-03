@@ -25,7 +25,7 @@ import sys
 import handoff
 import handoff.cli
 package = pathlib.Path(handoff.__file__).resolve()
-assert package.is_relative_to(pathlib.Path(sys.prefix)), package
+assert package.is_relative_to(pathlib.Path(sys.prefix).resolve()), package
 assert not package.is_relative_to(pathlib.Path(sys.argv[1]).resolve()), package
 assert 'fastapi' not in sys.modules, 'Core CLI eagerly imported optional FastAPI'
 resources = importlib.resources.files('handoff')
