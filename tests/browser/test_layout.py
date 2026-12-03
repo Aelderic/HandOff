@@ -1,0 +1,198 @@
+"""Exercise visible workspace spacing with a real browser and local application.
+
+The optional browser dependency group supplies Playwright, without adding a
+pytest plugin or changing runtime installation. Chromium must also be installed.
+"""
+
+import secrets
+import shutil
+import socket
+import subprocess
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+import uvicorn
+
+from handoff.application import App
+from handoff.web.app import create_app
+
+playwright = pytest.importorskip("playwright.sync_api")
+
+
+@pytest.fixture
+def app(tmp_path: Path) -> App:
+    """Keep source inputs and retained evidence outside the development checkout."""
+    root = tmp_path / "project"
+    source = Path(__file__).resolve().parents[2] / "examples/customer-project"
+    shutil.copytree(source, root, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    subprocess.run(["git", "init", "-b", "main", str(root)], check=True, capture_output=True)
+    return App(root, state_dir=tmp_path / "state")
+
+
+@pytest.fixture(scope="module")
+def browser() -> Iterator[Any]:
+    with playwright.sync_playwright() as runtime:
+        instance = runtime.chromium.launch()
+        try:
+            yield instance
+        finally:
+            instance.close()
+
+
+@contextmanager
+def serve(app: App) -> Iterator[str]:
+    """Reserve the actual loopback socket before starting the HTTP server."""
+    token = secrets.token_urlsafe(32)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        server = uvicorn.Server(
+            uvicorn.Config(
+                create_app(app, token, port),
+                host="127.0.0.1",
+                port=port,
+                log_level="error",
+                access_log=False,
+                timeout_graceful_shutdown=5,
+            )
+        )
+        worker = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        worker.start()
+        try:
+            deadline = time.monotonic() + 10
+            while not server.started and worker.is_alive() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert server.started, "The local browser-test server did not start"
+            yield f"http://127.0.0.1:{port}/#token={token}"
+        finally:
+            server.should_exit = True
+            worker.join(timeout=10)
+            assert not worker.is_alive(), "The local browser-test server did not stop"
+
+
+def assert_separated(upper: Any, lower: Any) -> None:
+    """Require visible breathing room, independent of the CSS mechanism used."""
+    playwright.expect(upper).to_be_visible()
+    playwright.expect(lower).to_be_visible()
+    above, below = upper.bounding_box(), lower.bounding_box()
+    assert above is not None and below is not None
+    gap = below["y"] - (above["y"] + above["height"])
+    assert gap >= 12, f"Adjacent content needs at least 12px of space; observed {gap:.2f}px"
+
+
+def assert_no_horizontal_overflow(page: Any) -> None:
+    dimensions = page.evaluate(
+        """() => ({
+            content: document.documentElement.scrollWidth,
+            viewport: window.innerWidth,
+        })"""
+    )
+    assert dimensions["content"] <= dimensions["viewport"] + 1, dimensions
+
+
+def assert_panels_fit(page: Any) -> None:
+    for tab in ("decisions", "task", "review", "history", "settings"):
+        page.locator(f'[data-tab="{tab}"]').click()
+        playwright.expect(page.locator(f"#panel-{tab}")).to_be_visible()
+        assert_no_horizontal_overflow(page)
+
+
+def assert_history_spacing(page: Any) -> None:
+    playwright.expect(page.locator("#panel-history")).to_be_visible()
+    assert_separated(page.locator("#run-list > .empty-state"), page.locator("#history-briefs > h2"))
+    assert_no_horizontal_overflow(page)
+
+
+@pytest.mark.parametrize("width", [1440, 375, 320])
+def test_task_and_history_layout_preserves_spacing(browser: Any, app: App, width: int) -> None:
+    """Cover empty, active and prepared states at desktop and narrow widths."""
+    with serve(app) as url:
+        context = browser.new_context(viewport={"width": width, "height": 1000})
+        page = context.new_page()
+        page_errors: list[Any] = []
+        page.on("pageerror", lambda error: page_errors.append(error))
+        try:
+            page.goto(url)
+            playwright.expect(page.locator("#connection")).to_contain_text(
+                "Local workspace connected"
+            )
+            # Explicit refreshes isolate each state transition from the polling timer.
+            page.locator("#auto-refresh").uncheck()
+            page.locator('[data-tab="history"]').click()
+            assert_separated(
+                page.locator("#history-task-detail > .empty-state"),
+                page.get_by_role("heading", name="Recorded check runs", exact=True).locator(".."),
+            )
+            assert_history_spacing(page)
+            assert_panels_fit(page)
+
+            # Valid task text and real filenames can contain uninterrupted identifiers.
+            path = "customer_" * 20 + "report.txt"
+            (app.root / path).write_text("Preserve the customer's original identifier.\n")
+            app.start_task("Prepare reports for " + "customer_identifier_" * 18, [path])
+            page.locator('[data-tab="task"]').click()
+            page.locator("#refresh-workspace").click()
+            history = page.get_by_role("button", name="Inspect task history and check runs")
+            assert_separated(history, page.locator("#brief-area > .empty-state"))
+            assert_panels_fit(page)
+
+            page.locator('[data-tab="task"]').click()
+            history.click()
+            assert_history_spacing(page)
+
+            app.prepare_task()
+            page.locator('[data-tab="task"]').click()
+            page.locator("#refresh-workspace").click()
+            playwright.expect(
+                page.get_by_role("heading", name="Prepared task brief", exact=True)
+            ).to_be_visible()
+            assert_separated(history, page.locator("#brief-area > article"))
+            assert_panels_fit(page)
+
+            page.locator('[data-tab="task"]').click()
+            history.click()
+            assert_history_spacing(page)
+            playwright.expect(page.locator("#history-briefs > h2")).to_have_text(
+                "Retained guidance · 1"
+            )
+
+            # Exercise populated run cards as well as their empty-state boundaries.
+            app.trust_check("preserve-leading-zeros")
+            run = app.create_check_run("preserve-leading-zeros")
+            app.execute_check_run(run["run_id"])
+            page.locator("#refresh-workspace").click()
+            playwright.expect(page.locator("#panel-history .run-card")).to_have_count(1)
+            assert_panels_fit(page)
+            assert page_errors == []
+        finally:
+            context.close()
+
+
+def test_review_actions_follow_the_selected_task(browser: Any, app: App) -> None:
+    closed = app.start_task("First task", [])
+    app.close_task()
+    app.start_task("Second task", [])
+    with serve(app) as url:
+        page = browser.new_page()
+        try:
+            page.goto(url)
+            page.locator('[data-tab="history"]').click()
+            page.locator("#history-task-select").select_option(closed["task_id"])
+            page.locator('[data-tab="review"]').click()
+            playwright.expect(page.locator("#review-observation")).to_contain_text("First task")
+            playwright.expect(page.locator("#refresh-review")).to_be_hidden()
+            playwright.expect(page.locator("#check-form")).to_be_hidden()
+
+            page.locator('[data-tab="history"]').click()
+            page.locator("#history-task-select").select_option("")
+            page.locator('[data-tab="review"]').click()
+            playwright.expect(page.locator("#review-observation")).to_contain_text("Second task")
+            playwright.expect(page.locator("#refresh-review")).to_be_visible()
+            playwright.expect(page.locator("#check-form")).to_be_visible()
+        finally:
+            page.close()

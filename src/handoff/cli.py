@@ -6,6 +6,7 @@ so commands do not depend on the source checkout's directory layout.
 """
 
 import json
+import secrets
 import sys
 import uuid
 from importlib.resources import files
@@ -357,6 +358,44 @@ def history_delete(
     from handoff.infrastructure.maintenance import delete_history
 
     output(delete_history(app_for(ctx).db, confirmed=confirm))
+
+
+@cli.command()
+def ui(
+    ctx: typer.Context,
+    port: Annotated[int, typer.Option(min=1024, max=65535)] = 8765,
+    open_browser: Annotated[bool, typer.Option("--open/--no-open")] = True,
+) -> None:
+    """Run the authenticated browser interface on loopback for this checkout."""
+    # Lazy imports keep the CLI and core package usable without the optional GUI extra.
+    try:
+        import uvicorn
+
+        from handoff.web.app import create_app
+    except ImportError as exc:
+        raise HandOffError(
+            "The GUI extra is missing. From the HandOff checkout, run "
+            "uv sync --locked --all-extras, or reinstall the local package with its [gui] extra."
+        ) from exc
+    app = app_for(ctx)
+    # Generate a per-launch credential from 32 random bytes; do not reuse project
+    # data or a fixed password. token_urlsafe makes it suitable for the launch URL.
+    token = secrets.token_urlsafe(32)
+    # URL fragments stay in the browser rather than being sent in HTTP requests.
+    # The client reads this token into memory and removes it from the address bar.
+    url = f"http://127.0.0.1:{port}/#token={token}"
+    typer.echo(f"Private local browser session: {url}")
+    if open_browser:
+        import webbrowser
+
+        webbrowser.open(url)
+    uvicorn.run(
+        create_app(app, token, port),
+        host="127.0.0.1",
+        port=port,
+        access_log=False,
+        log_level="warning",
+    )
 
 
 def main() -> None:

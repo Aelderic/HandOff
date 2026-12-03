@@ -1,0 +1,440 @@
+<!doctype html>
+<!-- Static shell for the local browser UI. app.js fills named containers with
+     authenticated API results; project documents are displayed as plain text. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>HandOff · Project decisions</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/static/style.css" />
+    <!-- defer lets the script bind handlers after these DOM elements exist. -->
+    <script src="/static/app.js" defer></script>
+  </head>
+  <body>
+    <aside class="sidebar">
+      <button
+        class="brand"
+        id="home-button"
+        type="button"
+        aria-label="HandOff home"
+      >
+        <span class="brand-mark">h↗</span>HandOff<span class="version"
+          >LOCAL</span
+        >
+      </button>
+      <div class="workspace-label">YOUR WORKSPACE</div>
+      <div class="project-name" id="project-name">Project companion</div>
+      <!-- data-tab values map to panel-* IDs in app.js; buttons switch local views. -->
+      <nav aria-label="Main navigation">
+        <button class="nav-item active" data-tab="decisions">
+          <span>▤</span>Decisions<span id="decision-count" class="nav-count"
+            >0</span
+          >
+        </button>
+        <button class="nav-item" data-tab="task">
+          <span>↗</span>Current task<span
+            id="task-dot"
+            class="task-dot"
+          ></span>
+        </button>
+        <button class="nav-item" data-tab="review">
+          <span>◫</span>Change review
+        </button>
+        <button class="nav-item" data-tab="history">
+          <span>◷</span>History &amp; checks
+        </button>
+      </nav>
+      <div class="sidebar-note">
+        <span class="small-dot"></span>Local by design
+        <p>
+          Reviewed decisions travel with Git.<br />Your task history stays here.
+        </p>
+      </div>
+      <button class="nav-item settings-item" data-tab="settings">
+        <span>⚙</span>Settings
+      </button>
+    </aside>
+    <div class="main-shell">
+      <header class="topbar">
+        <div>
+          <span class="breadcrumb">Workspace</span
+          ><span class="breadcrumb-divider">/</span
+          ><span id="breadcrumb-current">Decisions</span>
+        </div>
+        <div class="workspace-sync">
+          <div class="sync-controls" aria-label="Workspace refresh controls">
+            <label class="auto-refresh-label" for="auto-refresh">
+              <input id="auto-refresh" type="checkbox" checked /> Live updates
+            </label>
+            <button id="refresh-workspace" class="button secondary" type="button">
+              ↻ Refresh now
+            </button>
+          </div>
+          <div class="sync-state">
+            <div id="connection" class="connection">
+              <span class="small-dot"></span>Connecting
+            </div>
+            <span id="sync-status" class="sync-status" role="status" aria-live="polite">
+              Waiting for workspace
+            </span>
+          </div>
+        </div>
+      </header>
+      <!-- Script moves focus here after navigation; status messages announce feedback. -->
+      <main id="main" tabindex="-1">
+        <div id="notice" class="notice" role="status" hidden></div>
+        <div id="live-workspace-error" class="notice error" role="status" hidden></div>
+        <!-- Session credentials are supplied to the API, not persisted by the page. -->
+        <section id="auth-panel" class="auth-panel" hidden>
+          <h1>Connect your local session</h1>
+          <p>
+            Open the session link printed by <code>handoff ui</code>, or enter
+            its credential here. It stays in this page’s memory.
+          </p>
+          <form id="auth-form">
+            <label for="session-token">Session credential</label>
+            <div class="inline">
+              <input
+                id="session-token"
+                type="password"
+                autocomplete="off"
+                required
+              /><button class="button primary">Connect</button>
+            </div>
+          </form>
+        </section>
+        <!-- app.js inserts project text into these authenticated-data views. -->
+        <section id="panel-decisions" class="panel">
+          <div class="eyebrow">SHARED KNOWLEDGE</div>
+          <div class="page-heading">
+            <div>
+              <h1>Decisions that carry forward.</h1>
+              <p>The rules, reasons, and checks behind your project.</p>
+            </div>
+            <button id="new-proposal" class="button primary">
+              ＋ Import proposal
+            </button>
+          </div>
+          <div class="metric-grid">
+            <div class="metric">
+              <span>Reviewed guidance</span
+              ><strong id="accepted-count">0</strong
+              ><small>Effective accepted decisions</small>
+            </div>
+            <div class="metric">
+              <span>Project-wide</span><strong id="global-count">0</strong
+              ><small>Included in every task brief</small>
+            </div>
+            <div class="metric">
+              <span>Linked checks</span><strong id="check-count">0</strong
+              ><small>Configured verification links</small>
+            </div>
+          </div>
+          <div class="section-toolbar">
+            <h2>
+              Decision library
+              <span id="library-count" class="count-pill">0</span>
+            </h2>
+            <label class="search"
+              ><span>⌕</span
+              ><input
+                id="decision-search"
+                type="search"
+                placeholder="Search decisions, paths, or rules"
+                aria-label="Search decisions"
+            /></label>
+          </div>
+          <div id="decisions-list" class="decision-grid"></div>
+          <section id="local-proposals" hidden>
+            <div class="section-toolbar local-proposal-heading">
+              <h2>
+                Local proposals
+                <span id="proposal-count" class="count-pill">0</span>
+              </h2>
+              <span class="label-note"
+                >Private drafts awaiting your review</span
+              >
+            </div>
+            <div id="proposals-list" class="decision-grid"></div>
+          </section>
+          <div class="information-strip">
+            <span>↗</span>
+            <div>
+              <strong>One source of truth.</strong> Cards show the Markdown in
+              your checkout. Share and review decisions alongside code.
+            </div>
+          </div>
+        </section>
+        <!-- Task/brief areas are rebuilt from server responses, not inferred from forms. -->
+        <section id="panel-task" class="panel" hidden>
+          <div class="eyebrow">PICK UP WITH CONTEXT</div>
+          <div class="page-heading">
+            <div>
+              <h1>Your next piece of work.</h1>
+              <p>
+                Capture the starting state, then prepare guidance you can
+                inspect.
+              </p>
+            </div>
+          </div>
+          <div id="start-task-card" class="surface">
+            <div class="surface-heading">
+              <span class="step-number">01</span>
+              <div>
+                <h2>Start a task</h2>
+                <p>
+                  A task can span prompts and sessions. You decide when it ends.
+                </p>
+              </div>
+            </div>
+            <form id="start-task-form">
+              <label for="task-description">What are you working on?</label
+              ><textarea
+                id="task-description"
+                rows="3"
+                placeholder="Add a report showing imported customer counts"
+                required
+                maxlength="16000"
+              ></textarea
+              ><label for="task-paths"
+                >Initial file scope
+                <span class="label-note"
+                  >one relative path per line · optional</span
+                ></label
+              ><textarea
+                id="task-paths"
+                rows="3"
+                class="mono"
+                placeholder="customer_app/reports.py"
+              ></textarea>
+              <p class="field-help">
+                Unknown scope is recorded explicitly. Project-wide guidance is
+                still included.
+              </p>
+              <button class="button primary">
+                Start task &amp; capture baseline <span>↗</span>
+              </button>
+            </form>
+          </div>
+          <div id="active-task-card" hidden></div>
+          <div id="task-run-summary"></div>
+          <div id="brief-area"></div>
+        </section>
+        <!-- Live observations read current inputs; explicit actions retain captures
+             or execute checks. Refreshing never starts a verifier or prepares guidance. -->
+        <section id="panel-review" class="panel" hidden>
+          <div class="eyebrow">CONNECT GUIDANCE TO CHANGE</div>
+          <div class="page-heading">
+            <div>
+              <h1>See what changed.</h1>
+              <p>
+                Compare the actual work with its starting state and prepared
+                guidance.
+              </p>
+            </div>
+            <button id="refresh-review" class="button primary" hidden>
+              ↻ Capture &amp; review
+            </button>
+          </div>
+          <div class="review-intro surface">
+            <div>
+              <span class="large-symbol">◫</span>
+              <h2>Evidence you can trace</h2>
+              <p>
+                Guidance coverage, delivery, and verification are separate
+                observations. Every finding points back to a path, document, or
+                capture.
+              </p>
+            </div>
+          </div>
+          <p id="live-review-status" class="observation-note">
+            Live updates assess current inputs without saving a new review.
+            Capture &amp; review explicitly saves an observation. Neither action runs a check.
+          </p>
+          <div id="review-observation" class="observation-note"></div>
+          <div id="review-area"></div>
+          <div id="check-controls" class="surface check-surface" hidden>
+            <div class="surface-heading">
+              <span class="step-number">✓</span>
+              <div>
+                <h2>Run a supported check</h2>
+                <p>
+                  Checks run against captured inputs in a fresh Python
+                  environment.
+                </p>
+              </div>
+            </div>
+            <form id="check-form" class="inline">
+              <label class="sr-only" for="check-id">Configured check ID</label
+              ><input
+                id="check-id"
+                placeholder="preserve-leading-zeros"
+                required
+              /><button class="button primary">Run trusted check</button>
+            </form>
+            <p class="field-help">
+              Approve a reviewed recipe first with
+              <code>handoff check trust &lt;check-id&gt;</code>. A check
+              executes trusted project code.
+            </p>
+          </div>
+          <div id="check-result"></div>
+        </section>
+        <section id="panel-history" class="panel" hidden>
+          <div class="eyebrow">YOUR LOCAL EVIDENCE</div>
+          <div class="page-heading">
+            <div>
+              <h1>Every task. Every result.</h1>
+              <p>
+                Inspect active and closed tasks, guidance receipts, and checks
+                run from the CLI or browser.
+              </p>
+            </div>
+          </div>
+          <div class="history-toolbar surface">
+            <div>
+              <label for="history-task-select">Task history</label>
+              <select id="history-task-select">
+                <option value="">No tasks recorded yet</option>
+              </select>
+            </div>
+            <div>
+              <label for="run-status-filter">Check result</label>
+              <select id="run-status-filter">
+                <option value="all">All results</option>
+                <option value="failed">Failed</option>
+                <option value="passed">Passed</option>
+                <option value="execution_error">Execution errors</option>
+              </select>
+            </div>
+          </div>
+          <div id="history-summary" class="summary-metrics"></div>
+          <div id="history-task-detail"></div>
+          <div class="section-toolbar">
+            <h2>Recorded check runs</h2>
+            <span class="label-note">Outcomes are retained; freshness is reassessed</span>
+          </div>
+          <p class="observation-note">
+            A passing result can become historical after files change. Current
+            freshness describes today's inputs; a closed task's final review
+            preserves what was observed at closure.
+          </p>
+          <div id="run-list"></div>
+          <div id="history-briefs"></div>
+        </section>
+        <section id="panel-settings" class="panel" hidden>
+          <div class="eyebrow">LOCAL AND INSPECTABLE</div>
+          <div class="page-heading">
+            <div>
+              <h1>Your workspace settings.</h1>
+              <p>
+                One registered checkout. No account, model, or remote telemetry.
+              </p>
+            </div>
+            <button id="refresh-doctor" class="button secondary">
+              Refresh diagnostics
+            </button>
+          </div>
+          <div class="settings-grid">
+            <article class="surface">
+              <h2>Capture boundary</h2>
+              <p>
+                Snapshots include tracked and nonignored untracked regular files
+                under this checkout. Git internals, environments, caches,
+                generated output, and restricted sensitive paths are excluded.
+              </p>
+              <p>
+                Default limits: 2 MiB per file, 50 MiB total, and 5,000 files.
+                Unsupported inputs are reported explicitly.
+              </p>
+            </article>
+            <article class="surface">
+              <h2>Private local history</h2>
+              <p>
+                Captured project bytes, task receipts, proposals, and check
+                evidence stay in the checkout’s local application-data
+                directory.
+              </p>
+              <p>
+                Reindexing rebuilds the current library. Uninstalling
+                integrations preserves your decisions and personal history.
+              </p>
+            </article>
+            <article class="surface">
+              <h2>Advisory agent integration</h2>
+              <p>
+                Install the Claude Code adapter with
+                <code>handoff init --claude</code>. Hooks prepare bounded
+                guidance and mark review pending.
+              </p>
+              <p>
+                Contract testing and an emitted response do not establish that
+                an agent read or followed the guidance.
+              </p>
+            </article>
+            <article class="surface">
+              <h2>Brief budget</h2>
+              <p>
+                The complete brief has an 8,000 UTF-8 byte hard cap. A
+                configured lower limit is respected.
+              </p>
+              <p>
+                Protected decisions remain intact. An overflow returns a visible
+                preparation error.
+              </p>
+            </article>
+          </div>
+          <details class="surface diagnostics">
+            <summary>Workspace diagnostics</summary>
+            <pre id="doctor-output"></pre>
+          </details>
+        </section>
+      </main>
+      <footer>
+        <span>HandOff</span
+        ><span>Decisions → guidance → change → evidence</span>
+      </footer>
+    </div>
+    <!-- Native modal dialogs keep keyboard focus within record inspection. -->
+    <dialog id="decision-dialog">
+      <div class="dialog-top">
+        <span class="eyebrow">DECISION RECORD</span
+        ><button class="icon-button close-dialog" aria-label="Close decision">
+          ×
+        </button>
+      </div>
+      <div id="decision-detail"></div>
+    </dialog>
+    <dialog id="proposal-dialog">
+      <div class="dialog-top">
+        <span class="eyebrow">LOCAL DRAFT</span
+        ><button class="icon-button close-dialog" aria-label="Close proposal">
+          ×
+        </button>
+      </div>
+      <h2>Import a decision proposal</h2>
+      <p>
+        Paste a schema 1 Markdown document with status <code>proposed</code>.
+        Inspect it before publishing into your working tree.
+      </p>
+      <div id="proposal-notice" class="notice" role="alert" hidden></div>
+      <!-- Saving a proposal keeps a private draft; app.js adds a separate Publish action. -->
+      <form id="proposal-form">
+        <label for="proposal-content">Markdown document</label
+        ><textarea
+          id="proposal-content"
+          class="mono"
+          rows="15"
+          required
+          placeholder="---&#10;schema_version: 1&#10;id: my-decision&#10;status: proposed&#10;applies_to: [&#34;**&#34;]&#10;checks: []&#10;supersedes: []&#10;---&#10;# My decision&#10;&#10;## Decision&#10;&#10;The requirement and its qualifications."
+        ></textarea
+        ><button class="button primary">
+          Validate &amp; save local proposal
+        </button>
+      </form>
+      <div id="proposal-result"></div>
+    </dialog>
+  </body>
+</html>
