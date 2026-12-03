@@ -9,13 +9,14 @@ import json
 import secrets
 import sys
 import uuid
+from collections.abc import Callable
 from importlib.resources import files
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 
-from handoff import __version__
+from handoff import __version__, cli_display
 from handoff.application import App
 from handoff.domain.errors import HandOffError, SaveConflict
 from handoff.infrastructure.common import atomic_write
@@ -27,7 +28,9 @@ from handoff.infrastructure.common import atomic_write
 cli = typer.Typer(
     no_args_is_help=True,
     pretty_exceptions_show_locals=False,
-    help="Reviewed decisions, explicit tasks and captured-input verification.",
+    context_settings={"help_option_names": ["-h", "--help"]},
+    help="Share project decisions and prepare a brief for your coding agent.",
+    epilog='First task: run handoff init, then handoff task start "Describe your change" and handoff prepare.',
 )
 decisions_cli = typer.Typer(
     no_args_is_help=True,
@@ -37,16 +40,16 @@ decisions_cli = typer.Typer(
 tasks_cli = typer.Typer(
     no_args_is_help=True,
     pretty_exceptions_show_locals=False,
-    help="Choose explicit task boundaries.",
+    help="Start, inspect, or close a task in this checkout.",
 )
 checks_cli = typer.Typer(
     no_args_is_help=True,
     pretty_exceptions_show_locals=False,
     help="Inspect, trust and run supported local checks.",
 )
-cli.add_typer(decisions_cli, name="decision")
-cli.add_typer(tasks_cli, name="task")
-cli.add_typer(checks_cli, name="check")
+cli.add_typer(decisions_cli, name="decision", rich_help_panel="Daily workflow")
+cli.add_typer(tasks_cli, name="task", rich_help_panel="Daily workflow")
+cli.add_typer(checks_cli, name="check", rich_help_panel="Daily workflow")
 history_cli = typer.Typer(
     no_args_is_help=True,
     pretty_exceptions_show_locals=False,
@@ -57,13 +60,21 @@ cache_cli = typer.Typer(
     pretty_exceptions_show_locals=False,
     help="Remove reproducible caches without erasing evidence.",
 )
-cli.add_typer(history_cli, name="history")
-cli.add_typer(cache_cli, name="cache")
+cli.add_typer(history_cli, name="history", rich_help_panel="Maintenance")
+cli.add_typer(cache_cli, name="cache", rich_help_panel="Maintenance")
 
 
 def output(value: Any) -> None:
     """Write JSON to stdout while preserving readable Unicode source text."""
     typer.echo(json.dumps(value, indent=2, ensure_ascii=False))
+
+
+def present[T](ctx: typer.Context, record: T, summary: Callable[[T], str]) -> None:
+    """Keep complete JSON for pipes and explicit requests, summarize interactive output."""
+    if ctx.obj["terminal_summary"]:
+        typer.echo(summary(record))
+    else:
+        output(record)
 
 
 def app_for(ctx: typer.Context) -> App:
@@ -90,16 +101,26 @@ def configure(
         Path | None,
         typer.Option(envvar="HANDOFF_STATE_DIR", help="Override private checkout storage."),
     ] = None,
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Show full JSON for commands with terminal summaries.")
+    ] = False,
     version: Annotated[
-        bool, typer.Option("--version", callback=show_version, is_eager=True)
+        bool,
+        typer.Option(
+            "--version", callback=show_version, is_eager=True, help="Show the installed version."
+        ),
     ] = False,
 ) -> None:
     """Remember shared options for the selected subcommand without opening storage."""
     # ctx.obj carries shared options to subcommands without constructing App yet.
-    ctx.obj = {"root": root.resolve(), "state_dir": state_dir}
+    ctx.obj = {
+        "root": root.resolve(),
+        "state_dir": state_dir,
+        "terminal_summary": sys.stdout.isatty() and not json_output,
+    }
 
 
-@cli.command()
+@cli.command(rich_help_panel="Workspace")
 def init(
     ctx: typer.Context,
     claude: Annotated[
@@ -129,21 +150,23 @@ def init(
         atomic_write(target, template, 0o644)
     safe_path(checkout.root, "docs/decisions").mkdir(parents=True, exist_ok=True)
     app = app_for(ctx)
-    result = app.sync_index()
+    result = {"root": str(app.root), "state_dir": str(app.state_dir), **app.sync_index()}
     if claude:
         from handoff.infrastructure.integration import install
 
         result["integration"] = install(app.root, app.state_dir)
-    output({"root": str(app.root), "state_dir": str(app.state_dir), **result})
+        output(result)  # The installation record includes any hooks requiring manual review.
+    else:
+        present(ctx, result, cli_display.initialized)
 
 
-@cli.command()
+@cli.command(rich_help_panel="Workspace")
 def doctor(ctx: typer.Context) -> None:
-    """Inspect checkout, capture boundary and integration claims."""
+    """Show checkout health, storage location, and hook configuration."""
     output(app_for(ctx).doctor())
 
 
-@cli.command()
+@cli.command(rich_help_panel="Maintenance")
 def reindex(ctx: typer.Context) -> None:
     """Rebuild current pointers while preserving all personal history."""
     output(app_for(ctx).sync_index())
@@ -158,7 +181,7 @@ def validate_decisions(ctx: typer.Context) -> None:
 @decisions_cli.command("list")
 def list_decisions(ctx: typer.Context) -> None:
     """List current decisions, including their effective/replaced display states."""
-    output(app_for(ctx).decisions())
+    present(ctx, app_for(ctx).decisions(), cli_display.decisions)
 
 
 @decisions_cli.command("proposals")
@@ -202,29 +225,38 @@ def publish(
 @tasks_cli.command("start")
 def start(
     ctx: typer.Context,
-    description: str,
+    description: Annotated[str, typer.Argument(help="The change you plan to make.")],
     path: Annotated[
-        list[str] | None, typer.Option(help="Confirmed project-relative file scope; repeatable.")
+        list[str] | None,
+        typer.Option(help="A project-relative file you expect to change. Repeat for more files."),
     ] = None,
-    session_id: Annotated[str | None, typer.Option()] = None,
-    request_id: Annotated[str | None, typer.Option()] = None,
+    session_id: Annotated[
+        str | None, typer.Option(help="Bind the task to an agent session.")
+    ] = None,
+    request_id: Annotated[
+        str | None, typer.Option(help="Reuse this ID when retrying the same request.")
+    ] = None,
 ) -> None:
     """Save a work item and capture the current project as its starting baseline."""
     # Typer collects repeated --path options into a list; the application expects
     # an empty list rather than None when no confirmed file scope was supplied.
-    output(app_for(ctx).start_task(description, path or [], request_id, session_id))
+    present(
+        ctx,
+        app_for(ctx).start_task(description, path or [], request_id, session_id),
+        cli_display.task,
+    )
 
 
 @tasks_cli.command("show")
 def task_show(ctx: typer.Context, task_id: str | None = None) -> None:
     """Read a named task, or the active task when no ID is supplied."""
-    output(app_for(ctx).task(task_id))
+    present(ctx, app_for(ctx).task(task_id), cli_display.task)
 
 
 @tasks_cli.command("close")
 def close(ctx: typer.Context, task_id: str | None = None) -> None:
     """Save the final review and close a task without requiring every finding to clear."""
-    output(app_for(ctx).close_task(task_id))
+    present(ctx, app_for(ctx).close_task(task_id), cli_display.task)
 
 
 @tasks_cli.command("rebind")
@@ -233,10 +265,12 @@ def rebind(ctx: typer.Context, session_id: str) -> None:
     output(app_for(ctx).rebind_session(session_id))
 
 
-@cli.command()
+@cli.command(rich_help_panel="Daily workflow")
 def prepare(
     ctx: typer.Context,
-    budget: Annotated[int | None, typer.Option(min=1, max=8000)] = None,
+    budget: Annotated[
+        int | None, typer.Option(min=1, max=8000, help="Maximum brief size in UTF-8 bytes.")
+    ] = None,
     export: Annotated[
         Path | None, typer.Option(help="Write the committed exact brief as Markdown.")
     ] = None,
@@ -247,7 +281,7 @@ def prepare(
         bool, typer.Option(help="Print the complete immutable receipt as JSON.")
     ] = False,
 ) -> None:
-    """Save a new guidance brief; print its instructions or its full record with receipt."""
+    """Print a brief to give your agent for the active task."""
     app = app_for(ctx)
     brief = app.prepare_task(budget=budget, paths=path)
     if export:
@@ -268,10 +302,10 @@ def prepare(
         )
 
 
-@cli.command()
+@cli.command(rich_help_panel="Daily workflow")
 def review(ctx: typer.Context) -> None:
-    """Compare current files with the task baseline and report guidance/evidence gaps."""
-    output(app_for(ctx).review_task())
+    """Review changed files, missing guidance, and check results."""
+    present(ctx, app_for(ctx).review_task(), cli_display.review)
 
 
 @checks_cli.command("inspect")
@@ -291,7 +325,9 @@ def trust(ctx: typer.Context, check_id: str) -> None:
 def run_check(
     ctx: typer.Context,
     check_id: str,
-    request_id: Annotated[str | None, typer.Option()] = None,
+    request_id: Annotated[
+        str | None, typer.Option(help="Reuse this ID when retrying the same request.")
+    ] = None,
 ) -> None:
     """Reserve and execute a trusted check, print its result, and exit nonzero unless passed."""
     app = app_for(ctx)
@@ -300,7 +336,7 @@ def run_check(
     run = app.create_check_run(check_id, request_id=request_id)
     app.execute_check_run(run["run_id"])
     result = app.check_run(run["run_id"])
-    output(result)
+    present(ctx, result, cli_display.check_run)
     if result.get("verdict") != "passed":
         raise typer.Exit(1)
 
@@ -308,10 +344,10 @@ def run_check(
 @checks_cli.command("show")
 def show_check(ctx: typer.Context, run_id: str) -> None:
     """Show an existing run and current freshness without launching another execution."""
-    output(app_for(ctx).check_run(run_id))
+    present(ctx, app_for(ctx).check_run(run_id), cli_display.check_run)
 
 
-@cli.command()
+@cli.command(rich_help_panel="Integration")
 def hook(ctx: typer.Context) -> None:
     """Read one bounded Claude Code event from stdin and emit protocol JSON."""
     from handoff.adapters.claude_code import run_hook
@@ -321,7 +357,7 @@ def hook(ctx: typer.Context) -> None:
     raise typer.Exit(run_hook(app_factory=lambda: app_for(ctx)))
 
 
-@cli.command()
+@cli.command(rich_help_panel="Maintenance")
 def uninstall(ctx: typer.Context) -> None:
     """Remove unchanged owned hooks, preserving decisions and task history."""
     from handoff.infrastructure.integration import uninstall as remove_integration

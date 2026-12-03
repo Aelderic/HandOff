@@ -92,8 +92,9 @@ Code, run `handoff init --claude` in each checkout. Keep its generated
 
 **3. Review and hand over the change.** Run `handoff review` to compare the
 working tree with the task's starting files, including changes already committed
-during the task. Run any configured check you have inspected and trust, then
-close the task.
+during the task. For the full review record, run `handoff --json review` or pipe
+`handoff review` to another tool. Run any configured check you have inspected
+and trust, then close the task.
 
 ```sh
 # The bundled example configures this check.

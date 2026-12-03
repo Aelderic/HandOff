@@ -49,7 +49,7 @@ def command(root: Path, state: Path, *arguments: str) -> subprocess.CompletedPro
 
 
 def test_help_and_version_work_outside_git_without_gui_import(tmp_path: Path) -> None:
-    for argument in ("--help", "--version"):
+    for argument in ("--help", "-h", "--version"):
         result = subprocess.run(
             [sys.executable, "-m", "handoff", argument],
             cwd=tmp_path,
@@ -86,6 +86,44 @@ def test_preview_is_read_only_and_init_is_repeatable(checkout: tuple[Path, Path]
     assert first.returncode == second.returncode == 0
     assert config.read_bytes() == original
     assert json.loads(second.stdout)["effective"] == 1
+
+
+def test_terminal_workflow_keeps_full_records_available(
+    checkout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from handoff.cli import cli
+
+    root, state = checkout
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+
+    def terminal(*args: str) -> str:
+        cli(args=["--root", str(root), "--state-dir", str(state), *args], standalone_mode=False)
+        return capsys.readouterr().out
+
+    assert "Workspace ready" in terminal("init")
+    decision_path = "docs/decisions/customer-identifiers.md"
+    assert decision_path in terminal("decision", "list")
+    started = terminal(
+        "task", "start", "Edit customer import", "--path", "customer_app/importer.py"
+    )
+    assert "Active task · Edit customer import" in started
+    assert "handoff prepare" in started
+
+    task = json.loads(terminal("--json", "task", "show"))
+    assert task["task_id"] in started
+    assert task == json.loads(command(root, state, "task", "show").stdout)
+
+    importer = root / "customer_app/importer.py"
+    importer.write_text(importer.read_text() + "\n# Import change\n")
+    review = terminal("review")
+    assert "Changed files (1)" in review
+    assert "customer-identifiers · customer_app/importer.py" in review
+    assert "preserve-leading-zeros" in review
+    terminal("check", "trust", "preserve-leading-zeros")
+    result = terminal("check", "run", "preserve-leading-zeros")
+    assert "preserve-leading-zeros · passed · matches recorded inputs" in result
+    assert "Check runs" in terminal("review")
+    assert "Closed task · Edit customer import" in terminal("task", "close")
 
 
 def test_cli_errors_are_bounded_json_on_stderr(checkout: tuple[Path, Path]) -> None:
