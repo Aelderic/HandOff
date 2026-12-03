@@ -1,0 +1,16 @@
+# Example project's shared settings, carried between Alice and Bob through Git.
+schema_version = 1
+decision_dirs = ["docs/decisions"]
+
+[brief]
+# Count the complete instruction text, including source information and headings.
+max_utf8_bytes = 8000
+
+# The identifier decision references this check by name. This definition alone
+# grants no execution approval; each checkout must explicitly trust it locally.
+[checks.preserve-leading-zeros]
+runner = "stdlib-unittest"
+# Verify configured imports come from the captured project; request one exact test method.
+source_packages = ["customer_app"]
+test_ids = ["tests.test_customer_ids.CustomerIDTests.test_preserves_leading_zeros"]
+timeout_seconds = 30
