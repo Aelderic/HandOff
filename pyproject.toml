@@ -77,3 +77,13 @@ check_untyped_defs = true
 disallow_untyped_defs = true
 warn_unused_ignores = true
 no_implicit_optional = true
+
+[tool.importlinter]
+root_package = "handoff"
+
+[[tool.importlinter.contracts]]
+# Domain calculations may not depend on storage, orchestration or interface code.
+name = "Domain does not depend on application, adapters or infrastructure"
+type = "forbidden"
+source_modules = ["handoff.domain"]
+forbidden_modules = ["handoff.application", "handoff.infrastructure", "handoff.adapters", "handoff.web", "handoff.cli"]
