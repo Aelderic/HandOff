@@ -136,7 +136,13 @@ def _guidance(
             # These two hosts only use pre-edit hooks to review decision sources.
             # Their post-edit hook supplies scoped guidance for ordinary files.
             return None
-    return session, lookup_guidance(root, path, state_dir=state_dir, provider=provider)
+    try:
+        guidance = lookup_guidance(root, path, state_dir=state_dir, provider=provider)
+    except (Exception, HookDeadline):
+        # A validated start still resets the session's receipts after compaction
+        # or a clear, even when the current decision files cannot be read.
+        guidance = Guidance()
+    return session, guidance
 
 
 def _response(provider: str, phase: str, context: str, question: str) -> dict[str, Any]:

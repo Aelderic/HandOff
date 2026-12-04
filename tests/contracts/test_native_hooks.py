@@ -318,6 +318,34 @@ def test_compaction_silently_resets_only_the_current_session(
     assert invoke(provider, "after", checkout, edit)
 
 
+def test_unavailable_rules_during_claude_compaction_do_not_suppress_restored_guidance(
+    checkout: Path,
+) -> None:
+    example = Path(__file__).resolve().parents[2] / "examples/customer-project"
+    shutil.copytree(example, checkout, dirs_exist_ok=True)
+    subprocess.run(["git", "init", "--quiet", str(checkout)], check=True)
+    edit = event("claude", "before", checkout, "customer_app/importer.py")
+    original = invoke("claude", "before", checkout, edit)
+    assert (
+        "Keep customer identifiers as strings."
+        in original["hookSpecificOutput"]["additionalContext"]
+    )
+    assert invoke("claude", "before", checkout, edit) == {}
+
+    record = checkout / "docs/decisions/customer-identifiers.md"
+    accepted = record.read_bytes()
+    record.write_text("An incomplete edit while the session compacts.")
+    start = {**event("claude", "start", checkout), "source": "compact"}
+    assert invoke("claude", "start", checkout, {**start, "cwd": str(checkout.parent)}) == {}
+    record.write_bytes(accepted)
+    assert invoke("claude", "before", checkout, edit) == {}
+
+    record.write_text("An incomplete edit while the session compacts.")
+    assert invoke("claude", "start", checkout, start) == {}
+    record.write_bytes(accepted)
+    assert invoke("claude", "before", checkout, edit) == original
+
+
 @pytest.mark.parametrize("provider", ["gemini", "copilot"])
 def test_guard_skips_decision_lookup_before_an_ordinary_code_edit(
     checkout: Path, monkeypatch: pytest.MonkeyPatch, provider: str
