@@ -26,8 +26,22 @@ def initialized(result: dict[str, Any]) -> str:
         lines.append("Run handoff decision validate to inspect decision findings.")
     if not result["decisions"]:
         lines.append("Add a Markdown decision to a directory listed in .handoff/config.toml.")
-    lines.append('Start a task with handoff task start "Describe your change" --path FILE.')
+    if result.get("integration"):
+        lines.append('Start a task with handoff task start "Describe your change" --path FILE.')
+    else:
+        lines.append(
+            "Connect your agent with handoff agent install <provider> (claude, gemini or copilot)."
+        )
     return "\n".join(lines)
+
+
+def agent_setup(result: dict[str, Any]) -> str:
+    if result["manual_review"]:
+        events = ", ".join(_inline(item["event"]) for item in result["manual_review"])
+        return f"Review the edited hooks in your agent settings ({events}). Use --json to see the differences."
+    if "settings_path" in result:
+        return f"Hooks configured in {_inline(result['settings_path'])}.\nStart a new agent session in this checkout."
+    return f"Removed {len(result['removed'])} owned hook entries."
 
 
 def decisions(records: list[dict[str, Any]]) -> str:

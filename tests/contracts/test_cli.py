@@ -100,7 +100,11 @@ def test_terminal_workflow_keeps_full_records_available(
         cli(args=["--root", str(root), "--state-dir", str(state), *args], standalone_mode=False)
         return capsys.readouterr().out
 
-    assert "Workspace ready" in terminal("init")
+    setup = terminal("init")
+    assert "Workspace ready" in setup and "handoff agent install" in setup
+    assert "Start a new agent session" in terminal("agent", "install", "gemini")
+    assert json.loads(terminal("--json", "agent", "install", "gemini"))["installed"]
+    assert "Removed" in terminal("agent", "uninstall", "gemini")
     decision_path = "docs/decisions/customer-identifiers.md"
     assert decision_path in terminal("decision", "list")
     started = terminal(

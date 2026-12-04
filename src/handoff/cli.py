@@ -33,7 +33,7 @@ cli = typer.Typer(
     pretty_exceptions_show_locals=False,
     context_settings={"help_option_names": ["-h", "--help"]},
     help="Share project decisions and prepare a brief for your coding agent.",
-    epilog='First task: run handoff init, then handoff task start "Describe your change" and handoff prepare.',
+    epilog="Start with handoff init in your project. Run handoff agent --help to connect your coding agent.",
 )
 decisions_cli = typer.Typer(
     no_args_is_help=True,
@@ -377,7 +377,7 @@ def agent_install(
     from handoff.application.agent_setup import configure_agent
 
     result = configure_agent(ctx.obj["root"], provider, state_dir=ctx.obj["state_dir"], guard=guard)
-    output(result)
+    present(ctx, result, cli_display.agent_setup)
     if result["manual_review"]:
         raise typer.Exit(1)
 
@@ -388,7 +388,7 @@ def agent_uninstall(ctx: typer.Context, provider: Agent) -> None:
     from handoff.application.agent_setup import configure_agent
 
     result = configure_agent(ctx.obj["root"], provider, state_dir=ctx.obj["state_dir"], remove=True)
-    output(result)
+    present(ctx, result, cli_display.agent_setup)
     if result["manual_review"]:
         raise typer.Exit(1)
 
