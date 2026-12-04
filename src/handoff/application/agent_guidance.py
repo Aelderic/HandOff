@@ -30,15 +30,32 @@ def _bounded(text: str, fallback: str, budget: int) -> str:
     return ""
 
 
+def _edits_source(root: Path, source: str, paths: set[str]) -> bool:
+    if source in paths:
+        return True
+    for path in paths:
+        if path.casefold() == source.casefold():
+            # Volumes on macOS and Windows can differ in case sensitivity.
+            with suppress(FileNotFoundError):
+                if (root / path).samefile(root / source):
+                    return True
+    return False
+
+
 def lookup_guidance(
-    root: Path, path: str | None, *, state_dir: Path | None = None, provider: str | None = None
+    root: Path,
+    path: str | tuple[str, ...] | None,
+    *,
+    state_dir: Path | None = None,
+    provider: str | None = None,
 ) -> Guidance:
-    """Match a structured edit path, or return only global rules at session start."""
-    if path is not None:
-        validate_relative_path(path)
+    """Resolve all files in one structured edit against the same version of the rules."""
+    inputs = (path,) if isinstance(path, str) else path or ()
+    for item in inputs:
+        validate_relative_path(item)
     checkout = register(root)
-    if path is not None:
-        path = (root.resolve() / path).relative_to(checkout.root).as_posix()
+    base = root.resolve().relative_to(checkout.root)
+    paths = {(base / item).as_posix() for item in inputs}
     if state_dir is None and provider is not None:
         state_dir = get_agent_state(checkout, provider)
         if state_dir is not None and not state_dir.is_dir():
@@ -50,22 +67,29 @@ def lookup_guidance(
     config, decisions = decision_collection(snapshot, objects)
     budget = config.brief.max_utf8_bytes
     entries: list[str] = []
-    question = ""
+    source_paths: list[str] = []
+    source_previews: list[str] = []
     for record in decisions.effective:
         source = f"{record.title} ({record.path})"
         preview = f"{source}\n{record.protected_text}"
-        is_source = path == record.path
-        if path and not is_source and path.casefold() == record.path.casefold():
-            # Respect the checkout filesystem's case sensitivity, including macOS volumes.
-            with suppress(FileNotFoundError):
-                is_source = (checkout.root / path).samefile(checkout.root / record.path)
-        if is_source or is_global(record) or (path is not None and matches_scope(record, path)):
+        is_source = _edits_source(checkout.root, record.path, paths)
+        if is_source or is_global(record) or any(matches_scope(record, item) for item in paths):
             entries.append(preview)
         if is_source:
-            prompt = f"Change the accepted project decision in {record.path}?"
-            # Always identify the file at the confirmation boundary, even when the
-            # team's text budget is too small for an inline preview.
-            question = _bounded(f"{prompt}\n\n{preview}", prompt, budget) or prompt
+            source_paths.append(record.path)
+            source_previews.append(preview)
+    question = ""
+    if source_paths:
+        subject = "decision" if len(source_paths) == 1 else "decisions"
+        prompt = f"Change the accepted project {subject} in {', '.join(source_paths)}?"
+        question = _bounded("\n\n".join([prompt, *source_previews]), prompt, budget)
+        if not question:
+            # Preserve a usable confirmation when the inline budget cannot fit the paths.
+            question = (
+                prompt
+                if len(source_paths) == 1
+                else f"Change {len(source_paths)} accepted project decisions? Preview in handoff ui."
+            )
     if not entries:
         return Guidance(question=question)
     context = _bounded(

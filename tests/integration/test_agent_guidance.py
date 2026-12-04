@@ -41,6 +41,25 @@ def test_session_start_tracks_only_effective_global_rules(checkout: Path) -> Non
     assert lookup_guidance(checkout, SOURCE) == Guidance()
 
 
+def test_multi_file_edit_returns_each_rule_once_and_previews_all_edited_records(
+    checkout: Path,
+) -> None:
+    second = "docs/decisions/report-labels.md"
+    (checkout / second).write_text(
+        (checkout / SOURCE)
+        .read_text()
+        .replace("id: customer-identifiers", "id: report-labels")
+        .replace("customer_app/importer.py", "customer_app/reports.py")
+        .replace("Keep customer identifiers as strings.", "Use stable report labels.")
+    )
+    paths = ("customer_app/importer.py", SOURCE, "customer_app/reports.py", second, SOURCE)
+    result = lookup_guidance(checkout, paths)
+    for text in ("Keep customer identifiers as strings.", "Use stable report labels."):
+        assert result.context.count(text) == result.question.count(text) == 1
+    assert SOURCE in result.question and second in result.question
+    assert lookup_guidance(checkout, tuple(reversed(paths))) == result
+
+
 def test_preview_respects_checkout_exclusions_and_inline_budget(checkout: Path) -> None:
     state_dir = checkout.parent / "private"
     state_dir.mkdir()
