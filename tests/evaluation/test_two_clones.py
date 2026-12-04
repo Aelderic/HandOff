@@ -9,6 +9,7 @@ import io
 import json
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -59,54 +60,80 @@ def test_demo_ignores_personal_signing_and_hooks(
     assert (alice / decision).read_bytes() == (bob / decision).read_bytes()
 
 
-def test_codex_receives_another_developers_accepted_decision_after_pull(
+def test_codex_and_claude_receive_reviewed_decisions_across_two_clones(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     demo = demo_module()
     alice, bob = demo.prepare_two_clones(tmp_path / "journey")
     monkeypatch.setattr(guidance_cache, "user_cache_path", lambda *a, **kw: tmp_path / "cache")
-    author = App(alice, state_dir=tmp_path / "author")
+    author = App(alice, state_dir=tmp_path / "alice-state")
     rule = "Use ISO 8601 dates in exported reports."
     draft = author.create_proposal(
         "---\nschema_version: 1\nid: report-dates\nstatus: proposed\n"
         f'applies_to: ["customer_app/reports.py"]\n---\n# Report dates\n\n## Decision\n\n{rule}\n'
     )
-    target = alice / "docs/decisions/report-dates.md"
+    record = "docs/decisions/report-dates.md"
+    target = alice / record
     assert not target.exists()
     author.publish_proposal(draft["proposal_id"])
     demo.commit(alice, "Propose a shared report date format")
     demo.git(alice, "push", "origin", "main")
     demo.git(bob, "pull", "--ff-only")
 
-    def before_edit() -> dict:
-        event = {
+    def before_edit(provider: str, checkout: Path) -> dict[str, Any]:
+        event: dict[str, Any] = {
             "hook_event_name": "PreToolUse",
-            "cwd": str(bob),
-            "session_id": "teammate",
-            "turn_id": "turn-1",
-            "tool_use_id": "edit-1",
-            "tool_name": "apply_patch",
-            "tool_input": {
-                "command": "*** Begin Patch\n*** Update File: customer_app/reports.py\n@@\n+# Report output\n*** End Patch"
-            },
+            "cwd": str(checkout),
+            "session_id": f"{provider}-session",
         }
+        if provider == "codex":
+            event.update(
+                turn_id="turn-1",
+                tool_use_id="edit-1",
+                tool_name="apply_patch",
+                tool_input={
+                    "command": "*** Begin Patch\n*** Update File: customer_app/reports.py\n"
+                    "@@\n from collections.abc import Iterable, Mapping\n+# Report output\n*** End Patch"
+                },
+            )
+        else:
+            event.update(
+                transcript_path=str(tmp_path / "claude-session.jsonl"),
+                tool_name="Edit",
+                tool_input={
+                    "file_path": str(checkout / "customer_app/reports.py"),
+                    "old_string": "def imported_count(",
+                    "new_string": "def report_count(",
+                },
+            )
         output = io.StringIO()
         run_native_hook(
-            "codex",
+            provider,
             "before",
-            bob,
-            state_dir=tmp_path / "reader",
+            checkout,
+            state_dir=tmp_path / f"{checkout.name}-state",
             stdin=io.StringIO(json.dumps(event)),
             stdout=output,
         )
         return json.loads(output.getvalue())
 
-    assert before_edit() == {}
+    assert before_edit("codex", bob) == {}
     target.write_text(target.read_text().replace("status: proposed", "status: accepted"))
     demo.commit(alice, "Accept the reviewed report date format")
     demo.git(alice, "push", "origin", "main")
-    assert before_edit() == {}  # The recipient is still on the proposed version.
+    assert before_edit("codex", bob) == {}  # Bob still has the proposed version.
     demo.git(bob, "pull", "--ff-only")
-    message = before_edit()["hookSpecificOutput"]["additionalContext"]
-    assert rule in message and "docs/decisions/report-dates.md" in message
-    assert not (tmp_path / "reader").exists()
+    message = before_edit("codex", bob)["hookSpecificOutput"]["additionalContext"]
+    assert rule in message and record in message
+
+    # The other developer can review and share an updated Markdown record the same way.
+    revised = "Use UTC timestamps in exported reports."
+    bob_record = bob / record
+    bob_record.write_text(bob_record.read_text().replace(rule, revised))
+    demo.commit(bob, "Record the reviewed UTC timestamp requirement")
+    demo.git(bob, "push", "origin", "main")
+    assert rule in before_edit("claude", alice)["hookSpecificOutput"]["additionalContext"]
+    demo.git(alice, "pull", "--ff-only")
+    message = before_edit("claude", alice)["hookSpecificOutput"]["additionalContext"]
+    assert revised in message and rule not in message and record in message
+    assert not (tmp_path / "bob-state").exists()
