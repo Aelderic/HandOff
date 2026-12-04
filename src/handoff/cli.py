@@ -192,6 +192,24 @@ def list_decisions(ctx: typer.Context) -> None:
     present(ctx, app_for(ctx).decisions(), cli_display.decisions)
 
 
+@decisions_cli.command("show")
+def show_decision(
+    ctx: typer.Context,
+    decision_id: str,
+    provider: Annotated[
+        Agent | None, typer.Option(help="Use this agent's checkout-local capture preferences.")
+    ] = None,
+) -> None:
+    """Print only the current, effective Decision section for one ID."""
+    from handoff.application.agent_guidance import decision_wording
+
+    wording = decision_wording(
+        ctx.obj["root"], decision_id, state_dir=ctx.obj["state_dir"], provider=provider
+    )
+    # A byte stream preserves UTF-8 and original line endings on every platform.
+    typer.echo(wording.encode("utf-8"), nl=False)
+
+
 @decisions_cli.command("proposals")
 def list_proposals(ctx: typer.Context) -> None:
     """List private draft and publication records stored for this checkout."""

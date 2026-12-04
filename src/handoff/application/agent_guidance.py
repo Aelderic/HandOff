@@ -12,7 +12,8 @@ from handoff.application.context import (
     default_state_dir,
 )
 from handoff.domain.decisions import is_global, matches_scope
-from handoff.domain.models import validate_relative_path
+from handoff.domain.errors import NotFound
+from handoff.domain.models import DecisionSet, ProjectConfig, validate_relative_path
 from handoff.domain.selection import HARD_LIMIT
 from handoff.infrastructure.agent_state import get_agent_state
 from handoff.infrastructure.git import Checkout, register
@@ -101,6 +102,35 @@ def _edits_source(root: Path, source: str, paths: set[str]) -> bool:
     return False
 
 
+def _observe_decisions(
+    checkout: Checkout, state_dir: Path | None, provider: str | None
+) -> tuple[str, ProjectConfig, DecisionSet] | None:
+    """Read one policy-filtered catalogue without retaining any project files."""
+    if state_dir is None and provider is not None:
+        state_dir = get_agent_state(checkout, provider)
+        if state_dir is not None and not state_dir.is_dir():
+            return None
+    objects = ObservationObjects()
+    snapshot = capture_inputs(
+        checkout, (state_dir or default_state_dir(checkout)).resolve(), objects, kind="brief_inputs"
+    )
+    config, decisions = decision_collection(snapshot, objects)
+    return snapshot["snapshot_id"], config, decisions
+
+
+def decision_wording(
+    root: Path, decision_id: str, *, state_dir: Path | None = None, provider: str | None = None
+) -> str:
+    """Retrieve the original Decision section for an effective, visible ID."""
+    observation = _observe_decisions(register(root), state_dir, provider)
+    if observation is not None:
+        _, _, decisions = observation
+        for record in decisions.effective:
+            if record.id == decision_id:
+                return record.protected_text
+    raise NotFound("No effective decision with that ID is available in this checkout.")
+
+
 def lookup_guidance(
     root: Path,
     path: str | tuple[str, ...] | None,
@@ -117,15 +147,10 @@ def lookup_guidance(
         checkout = register(root)
     base = root.resolve().relative_to(checkout.root)
     paths = {(base / item).as_posix() for item in inputs}
-    if state_dir is None and provider is not None:
-        state_dir = get_agent_state(checkout, provider)
-        if state_dir is not None and not state_dir.is_dir():
-            return Guidance()
-    objects = ObservationObjects()
-    snapshot = capture_inputs(
-        checkout, (state_dir or default_state_dir(checkout)).resolve(), objects, kind="brief_inputs"
-    )
-    config, decisions = decision_collection(snapshot, objects)
+    observation = _observe_decisions(checkout, state_dir, provider)
+    if observation is None:
+        return Guidance()
+    snapshot_id, config, decisions = observation
     budget = min(config.brief.max_utf8_bytes, config.brief.max_hook_utf8_bytes)
     rules: list[Rule] = []
     sources: list[Rule] = []
@@ -140,6 +165,6 @@ def lookup_guidance(
         rules=tuple(rules),
         question=_review_question(sources, budget),
         budget=budget,
-        snapshot_id=snapshot["snapshot_id"],
+        snapshot_id=snapshot_id,
         effective_ids=frozenset(record.id for record in decisions.effective),
     )

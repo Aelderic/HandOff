@@ -346,3 +346,37 @@ def test_installed_hook_deadline_covers_application_construction_lock(
         assert "HandOff:" in stderr
         assert "Traceback" not in stderr
         assert (state / "state.sqlite3").exists() == database_exists
+
+
+def test_decision_show_returns_only_current_visible_wording(checkout: tuple[Path, Path]) -> None:
+    root, state = checkout
+    show_args = ["decision", "show", "customer-identifiers", "--provider", "gemini"]
+    source = root / "docs/decisions/customer-identifiers.md"
+    header = source.read_bytes().partition(b"## Decision")[0]
+    wording = "\r\nKeep café IDs as strings.  \r\n\r\n".encode()
+    source.write_bytes(header + b"## Decision\r\n" + wording + b"## Rationale\r\nOther material.")
+
+    def show(*options: str) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            [sys.executable, "-m", "handoff", *options, *show_args],
+            cwd=root / "customer_app",
+            capture_output=True,
+            env={key: value for key, value in os.environ.items() if key != "HANDOFF_STATE_DIR"},
+            timeout=20,
+        )
+
+    read = show("--state-dir", str(state))
+    assert read.returncode == 0, read.stderr
+    assert read.stdout == wording
+    assert not state.exists()
+    assert command(root, state, "agent", "install", "gemini").returncode == 0
+    policy = state / "capture-policy.json"
+    policy.write_text(json.dumps({"exclude_patterns": [source.relative_to(root).as_posix()]}))
+    hidden = show()
+    assert hidden.returncode == 1 and not hidden.stdout
+    assert json.loads(hidden.stderr)["error"]["code"] == "not_found"
+    policy.unlink()
+    source.write_bytes(source.read_bytes().replace(b"status: accepted", b"status: proposed"))
+    draft = show()
+    assert draft.returncode == 1 and not draft.stdout
+    assert json.loads(draft.stderr)["error"]["code"] == "not_found"
