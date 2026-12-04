@@ -5,10 +5,16 @@ check and retains historical evidence. No live developer or coding agent is used
 """
 
 import importlib.util
+import io
+import json
 from pathlib import Path
 from types import ModuleType
 
 import pytest
+
+from handoff.adapters import guidance_cache
+from handoff.adapters.native_hooks import run_native_hook
+from handoff.application import App
 
 
 def demo_module() -> ModuleType:
@@ -51,3 +57,56 @@ def test_demo_ignores_personal_signing_and_hooks(
     alice, bob = demo_module().prepare_two_clones(tmp_path / "journey")
     decision = "docs/decisions/customer-identifiers.md"
     assert (alice / decision).read_bytes() == (bob / decision).read_bytes()
+
+
+def test_codex_receives_another_developers_accepted_decision_after_pull(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    demo = demo_module()
+    alice, bob = demo.prepare_two_clones(tmp_path / "journey")
+    monkeypatch.setattr(guidance_cache, "user_cache_path", lambda *a, **kw: tmp_path / "cache")
+    author = App(alice, state_dir=tmp_path / "author")
+    rule = "Use ISO 8601 dates in exported reports."
+    draft = author.create_proposal(
+        "---\nschema_version: 1\nid: report-dates\nstatus: proposed\n"
+        f'applies_to: ["customer_app/reports.py"]\n---\n# Report dates\n\n## Decision\n\n{rule}\n'
+    )
+    target = alice / "docs/decisions/report-dates.md"
+    assert not target.exists()
+    author.publish_proposal(draft["proposal_id"])
+    demo.commit(alice, "Propose a shared report date format")
+    demo.git(alice, "push", "origin", "main")
+    demo.git(bob, "pull", "--ff-only")
+
+    def before_edit() -> dict:
+        event = {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(bob),
+            "session_id": "teammate",
+            "turn_id": "turn-1",
+            "tool_use_id": "edit-1",
+            "tool_name": "apply_patch",
+            "tool_input": {
+                "command": "*** Begin Patch\n*** Update File: customer_app/reports.py\n@@\n+# Report output\n*** End Patch"
+            },
+        }
+        output = io.StringIO()
+        run_native_hook(
+            "codex",
+            "before",
+            bob,
+            state_dir=tmp_path / "reader",
+            stdin=io.StringIO(json.dumps(event)),
+            stdout=output,
+        )
+        return json.loads(output.getvalue())
+
+    assert before_edit() == {}
+    target.write_text(target.read_text().replace("status: proposed", "status: accepted"))
+    demo.commit(alice, "Accept the reviewed report date format")
+    demo.git(alice, "push", "origin", "main")
+    assert before_edit() == {}  # The recipient is still on the proposed version.
+    demo.git(bob, "pull", "--ff-only")
+    message = before_edit()["hookSpecificOutput"]["additionalContext"]
+    assert rule in message and "docs/decisions/report-dates.md" in message
+    assert not (tmp_path / "reader").exists()
