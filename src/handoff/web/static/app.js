@@ -450,69 +450,107 @@ function renderBrief(brief) {
   card.append(details);
   $("#brief-area").replaceChildren(card);
 }
-/** Display recorded paths/findings without recalculating policy or check validity. */
+// These labels explain recorded findings. Coverage and verification stay on the server.
+const reviewGroups = {
+  missing_initial_guidance: [
+    "Missing initial guidance",
+    "These decisions applied at task start and were absent from the initial guidance.",
+  ],
+  current_guidance_missing: [
+    "Missing from current briefs",
+    "These decisions apply to changed files and are missing from briefs for this task context.",
+  ],
+  policy_changed: ["Policy changes"],
+  delivery_unconfirmed: [
+    "Unconfirmed delivery",
+    "HandOff has no agent receipt for these briefs. They may have been shared manually.",
+  ],
+  verification_unavailable: ["Checks without a current pass"],
+  check_failed: ["Failed check runs"],
+};
+
+const policyChanges = {
+  document_added: "Decision added",
+  document_removed: "Decision removed",
+  document_changed: "Decision edited or moved",
+  capture_policy_changed: "Capture policy changed",
+  configuration_changed: "Project configuration changed",
+  branch_changed_at_explicit_close: "Task closed on a different branch",
+};
+
+function renderFinding(finding, decisions, briefs) {
+  const row = node("li", "finding-row");
+  const decision = decisions.get(finding.document_sha256);
+  // A historical finding can point to an older version of a decision with the same ID.
+  if (decision && decision.id === finding.decision_id) {
+    const read = node("button", "finding-decision", decision.title);
+    read.type = "button";
+    read.addEventListener("click", () => showDecision(decision));
+    row.append(read);
+  } else {
+    const title =
+      policyChanges[finding.change] ||
+      finding.decision_id ||
+      finding.check_id ||
+      briefs.get(finding.brief_id) ||
+      finding.brief_id ||
+      finding.message ||
+      finding.change ||
+      "Recorded finding";
+    row.append(node("strong", "", title));
+  }
+  const path = finding.path || finding.source;
+  if (path) row.append(node("code", "finding-path", path));
+  if (finding.reason) row.append(node("p", "", finding.reason));
+  if (finding.state) row.append(badge(finding.state));
+  if (finding.freshness) row.append(badge(finding.freshness));
+  return row;
+}
+
 function renderReview(review) {
-  // Findings and freshness describe this response's capture, not subsequent edits.
   const target = $("#review-area");
   target.replaceChildren();
-  const paths = review.changed_paths;
-  const card = node("article", "surface");
-  card.append(node("h2", "", `Changed paths · ${paths.length}`));
-  const list = node("ul", "path-list");
-  paths.forEach((path) => {
-    const line = node("li");
-    line.append(node("code", "", path));
-    list.append(line);
-  });
-  card.append(
-    paths.length
-      ? list
-      : node(
-          "p",
-          "",
-          "No declared input changes were observed since task start.",
-        ),
+  const decisions = new Map(
+    library.map((record) => [record.document_sha256, record]),
   );
-  target.append(card);
-  const labels = {
-    missing_initial_guidance: "Missing initial guidance",
-    current_guidance_missing: "Current guidance missing",
-    policy_changed: "Policy changed",
-    delivery_unconfirmed: "Delivery unconfirmed",
-    verification_unavailable: "Verification unavailable",
-    check_failed: "Check failed",
-  };
-  for (const [key, findings] of Object.entries(review.findings)) {
-    if (findings.length)
-      renderFindings(target, labels[key] || key.replaceAll("_", " "), findings);
+  const briefs = new Map(
+    workspace.briefs.map((brief) => [brief.brief_id, `Brief ${brief.receipt.sequence}`]),
+  );
+  for (const [category, findings] of Object.entries(review.findings)) {
+    if (!findings.length) continue;
+    const [title, description] = reviewGroups[category] || [category.replaceAll("_", " ")];
+    const group = node("section", "finding-group");
+    group.append(node("h2", "", `${title} · ${findings.length}`));
+    if (description) group.append(node("p", "", description));
+    const list = node("ul", "path-list");
+    for (const finding of findings) list.append(renderFinding(finding, decisions, briefs));
+    group.append(list);
+    target.append(group);
   }
-  const details = node("details", "surface diagnostics");
-  details.append(
-    node("summary", "", "Inspect full review and recorded inputs"),
-    node("pre", "", JSON.stringify(review, null, 2)),
+
+  const paths = review.changed_paths;
+  if (!target.childElementCount) {
+    const status = paths.length
+      ? "No findings for the observed changes."
+      : "No captured files have changed since this task started.";
+    target.append(empty("No review findings", status));
+  }
+  if (paths.length) {
+    const changed = node("details", "surface diagnostics");
+    changed.dataset.evidenceKey = `paths:${review.task_id}`;
+    changed.append(node("summary", "", `Changed files · ${paths.length}`));
+    const list = node("ul", "path-list");
+    for (const path of paths) {
+      const item = node("li");
+      item.append(node("code", "", path));
+      list.append(item);
+    }
+    changed.append(list);
+    target.append(changed);
+  }
+  target.append(
+    detail("Full review record", JSON.stringify(review, null, 2), `record:${review.task_id}`),
   );
-  target.append(details);
-}
-/** Append a named group of finding records, including their inspectable details. */
-function renderFindings(target, title, findings) {
-  if (!findings.length) return;
-  const group = node("section", "finding-group");
-  group.append(node("h2", "", `${title} · ${findings.length}`));
-  findings.forEach((finding) => {
-    const row = node("div", "finding-row"),
-      body = node("div");
-    body.append(
-      node(
-        "strong",
-        "",
-        finding.message || finding.decision_id || finding.path || title,
-      ),
-    );
-    body.append(node("pre", "", JSON.stringify(finding, null, 2)));
-    row.append(node("span", "finding-symbol", "◇"), body);
-    group.append(row);
-  });
-  target.append(group);
 }
 /** Ignore observation timestamps when deciding whether visible content changed. */
 function signature(value) {

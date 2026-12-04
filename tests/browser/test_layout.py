@@ -297,3 +297,52 @@ def test_decision_puts_the_rule_before_source_metadata(browser: Any, app: App) -
             ).to_be_visible()
         finally:
             page.close()
+
+
+def test_review_links_only_matching_decision_versions(browser: Any, app: App) -> None:
+    app.start_task("Add a report", ["customer_app/reports.py"])
+    with serve(app) as url:
+        page = browser.new_page()
+        try:
+            page.goto(url)
+            page.locator("#auto-refresh").uncheck()
+            page.locator('[data-tab="review"]').click()
+            review = page.locator("#review-area")
+            playwright.expect(review.get_by_text("No review findings")).to_be_visible()
+
+            app.prepare_task()
+            importer = app.root / "customer_app/importer.py"
+            importer.write_text(importer.read_text() + "\n# Update the importer.\n")
+            page.locator("#refresh-workspace").click()
+            initial = review.locator("section").filter(
+                has=page.get_by_role("heading", name="Missing initial guidance")
+            )
+            initial.get_by_role("button", name="Preserve customer identifiers").click()
+            playwright.expect(page.get_by_role("dialog")).to_be_visible()
+            page.keyboard.press("Escape")
+            raw = review.locator("details").filter(has_text="Full review record").locator("pre")
+            playwright.expect(raw).to_be_hidden()
+            review.get_by_text("Changed files · 1", exact=True).click()
+            playwright.expect(review.locator("details li code")).to_have_text(
+                "customer_app/importer.py"
+            )
+
+            source = app.root / "docs/decisions/customer-identifiers.md"
+            source.write_text(
+                source.read_text().replace("# Preserve customer identifiers", "# Keep customer IDs")
+            )
+            page.locator("#refresh-workspace").click()
+            current = review.locator("section").filter(
+                has=page.get_by_role("heading", name="Missing from current briefs")
+            )
+            playwright.expect(
+                current.get_by_role("button", name="Keep customer IDs")
+            ).to_be_visible()
+            playwright.expect(initial.get_by_role("button")).to_have_count(0)
+            playwright.expect(
+                initial.get_by_text("customer-identifiers", exact=True)
+            ).to_be_visible()
+            review.get_by_text("Full review record", exact=True).click()
+            playwright.expect(raw).to_contain_text("document_sha256")
+        finally:
+            page.close()
