@@ -44,16 +44,21 @@ def is_link(path: Path) -> bool:
         info = path.lstat()
     except (FileNotFoundError, NotADirectoryError):
         return False
+    return _link_info(info)
+
+
+def _link_info(info: os.stat_result) -> bool:
     if sys.platform == "win32":
         return bool(info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
     return stat.S_ISLNK(info.st_mode)
 
 
 @contextmanager
-def open_regular(path: Path) -> Iterator[BinaryIO]:
+def open_regular(path: Path, info: os.stat_result | None = None) -> Iterator[BinaryIO]:
     """Open the inspected file and verify its identity before reading its bytes."""
-    info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or is_link(path):
+    if info is None:
+        info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or _link_info(info):
         raise OSError("Refusing to open a link or non-regular file")
     flags = (
         os.O_RDONLY

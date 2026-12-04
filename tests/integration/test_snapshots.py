@@ -313,3 +313,12 @@ def test_capture_rejects_nonportable_windows_components(tmp_path: Path, name: st
 
     with pytest.raises(UnsupportedInput):
         safe_path(tmp_path, name)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows derives execute flags from file extensions")
+def test_capture_preserves_windows_command_file_mode(repo: tuple[Checkout, ObjectStore]) -> None:
+    checkout, objects = repo
+    path = checkout.root / "build.cmd"
+    path.write_bytes(b"@echo off\r\n")
+    snapshot = capture_snapshot(checkout, objects)
+    assert entries(snapshot)["build.cmd"]["executable"] == bool(path.lstat().st_mode & 0o111)

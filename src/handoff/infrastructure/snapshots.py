@@ -128,7 +128,7 @@ def read_regular(root: Path, relative: str, max_bytes: int) -> tuple[bytes, bool
             raise UnsupportedInput(
                 "An input exceeds the file size limit.", {"path": relative, "limit": max_bytes}
             )
-        with open_regular(path) as stream:
+        with open_regular(path, info) as stream:
             opened = os.fstat(stream.fileno())
             raw = stream.read(max_bytes + 1)
         if len(raw) > max_bytes or not stat.S_ISREG(opened.st_mode):
@@ -136,7 +136,9 @@ def read_regular(root: Path, relative: str, max_bytes: int) -> tuple[bytes, bool
                 "An input changed type or exceeded its size limit.", {"path": relative}
             )
         # The manifest records any execute bit, rather than every local permission bit.
-        return raw, bool(opened.st_mode & 0o111)
+        # Windows derives execute flags from the path extension, which fstat cannot see.
+        mode = info.st_mode if os.name == "nt" else opened.st_mode
+        return raw, bool(mode & 0o111)
     except FileNotFoundError:
         return None
     except OSError as exc:
