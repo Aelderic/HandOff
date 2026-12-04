@@ -16,6 +16,7 @@ from handoff.infrastructure.integration import install, uninstall
 
 EVENTS = {
     Agent.claude: ("SessionStart", "PreToolUse"),
+    Agent.codex: ("SessionStart", "PreToolUse", "PostCompact"),
     Agent.gemini: ("SessionStart", "AfterTool", "BeforeTool", "PreCompress"),
     Agent.copilot: ("sessionStart", "postToolUse", "preToolUse", "preCompact"),
 }
@@ -32,7 +33,7 @@ def test_settings_match_the_host_and_guard_can_be_disabled(tmp_path: Path, agent
     settings = json.loads(raw)
     assert set(result["added"]) == set(settings["hooks"]) == set(EVENTS[agent])
     for event, (entry,) in settings["hooks"].items():
-        if event in {"PreCompress", "preCompact"}:
+        if event in {"PreCompress", "preCompact", "PostCompact"}:
             phase = "compact"
             assert "matcher" not in entry
         elif event.lower().endswith("start"):
@@ -55,8 +56,13 @@ def test_settings_match_the_host_and_guard_can_be_disabled(tmp_path: Path, agent
             assert command["command"] == " ".join(["handoff", *args])
             assert command["timeout"] == (5000 if agent is Agent.gemini else 5)
             if phase in {"before", "after"}:
-                assert entry["matcher"] == (
-                    "^(write_file|replace)$" if agent is Agent.gemini else "Edit|Write|NotebookEdit"
+                assert (
+                    entry["matcher"]
+                    == {
+                        Agent.claude: "Edit|Write|NotebookEdit",
+                        Agent.codex: "^apply_patch$",
+                        Agent.gemini: "^(write_file|replace)$",
+                    }[agent]
                 )
     assert install(root, state, agent=agent, guard=True)["added"] == []
     assert path.read_bytes() == raw

@@ -7,7 +7,7 @@ from handoff.application.context import Workspace, default_state_dir
 from handoff.domain.errors import SaveConflict
 from handoff.infrastructure.agent_state import get_agent_state, set_agent_state
 from handoff.infrastructure.git import register
-from handoff.infrastructure.hook_definitions import Agent
+from handoff.infrastructure.hook_definitions import CODEX_ACTIVATION, Agent
 from handoff.infrastructure.integration import (
     checkout_install_lock,
     has_agent_hooks,
@@ -46,7 +46,7 @@ def configure_agent(
         # Pin before enabling hooks: a crash can leave an unused pointer, but an
         # active hook must never fall back to a different capture policy.
         workspace = Workspace(checkout.root, selected)
-        return install(
+        result = install(
             workspace.root,
             selected,
             agent=agent,
@@ -57,3 +57,6 @@ def configure_agent(
                 else None
             ),
         )
+        if agent is Agent.codex and result["installed"]:
+            result["next_step"] = CODEX_ACTIVATION
+        return result

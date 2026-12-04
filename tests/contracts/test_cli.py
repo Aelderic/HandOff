@@ -101,7 +101,10 @@ def test_terminal_workflow_keeps_full_records_available(
         return capsys.readouterr().out
 
     setup = terminal("init")
-    assert "Workspace ready" in setup and "handoff agent install" in setup
+    assert "Workspace ready" in setup and "handoff agent install" in setup and "codex" in setup
+    assert "/hooks" in terminal("agent", "install", "codex")
+    assert "/hooks" in json.loads(terminal("--json", "agent", "install", "codex"))["next_step"]
+    assert "Removed" in terminal("agent", "uninstall", "codex")
     assert "Start a new agent session" in terminal("agent", "install", "gemini")
     assert json.loads(terminal("--json", "agent", "install", "gemini"))["installed"]
     assert "Removed" in terminal("agent", "uninstall", "gemini")
