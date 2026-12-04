@@ -106,7 +106,10 @@ def test_host_context_envelope_and_relative_path(
     cwd.mkdir()
     storage = checkout.parent / "local"
 
-    def lookup(root: Path, path: str | None, *, state_dir: Path | None) -> Guidance:
+    expected_provider = provider
+
+    def lookup(root: Path, path: str | None, *, state_dir: Path | None, provider: str) -> Guidance:
+        assert provider == expected_provider
         assert root == checkout.resolve() and state_dir == storage
         assert path == (None if phase == "start" else "lib/src/model.py")
         return Guidance(RULE)

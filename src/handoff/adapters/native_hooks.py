@@ -95,7 +95,7 @@ def _guidance(
         path = _edit_path(provider, event, cwd, root)
         if path is None:
             return None
-    return session, lookup_guidance(root, path, state_dir=state_dir)
+    return session, lookup_guidance(root, path, state_dir=state_dir, provider=provider)
 
 
 def _response(provider: str, phase: str, context: str, question: str) -> dict[str, Any]:

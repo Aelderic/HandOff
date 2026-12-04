@@ -8,7 +8,7 @@ import os
 import stat
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -107,6 +107,34 @@ def _locked(state_dir: Path, timeout: float = 5) -> Iterator[None]:
 
 def _manifest_path(state_dir: Path, agent: Agent | None) -> Path:
     return state_dir / (f"integration-{agent.value}.json" if agent else "integration-install.json")
+
+
+@contextmanager
+def checkout_install_lock(git_dir: Path) -> Iterator[None]:
+    """Serialize native setup even when two installers request different private stores."""
+    with _locked(git_dir / "handoff"):
+        yield
+
+
+def owns_agent_hooks(root: Path, state_dir: Path, agent: Agent) -> bool:
+    manifest_path = _manifest_path(state_dir, agent)
+    if not manifest_path.exists():
+        return False
+    _, raw = _read_json(safe_path(root, SETTINGS_PATHS[agent]))
+    with _locked(state_dir):
+        manifest, _ = _manifest(manifest_path, raw)
+    return bool(manifest.get("owned"))
+
+
+def has_agent_hooks(root: Path, agent: Agent) -> bool:
+    """Shared hooks can remain after an uninstall removes all locally owned entries."""
+    settings, _ = _read_json(safe_path(root, SETTINGS_PATHS[agent]))
+    hooks = settings.get("hooks", {})
+    return any(
+        entry in hooks.get(event, [])
+        for guarded in (False, True)
+        for event, entry in native_entries(agent, guarded).items()
+    )
 
 
 def _checksum(raw: bytes | None) -> str | None:
@@ -270,6 +298,7 @@ def _change(
     state_dir: Path,
     agent: Agent | None,
     desired: dict[str, Any] | None,
+    before_enable: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     settings_path = safe_path(root, SETTINGS_PATHS[agent or Agent.claude])
     manifest_path = _manifest_path(state_dir, agent)
@@ -327,6 +356,8 @@ def _change(
         "installed": desired is not None and not manual,
         "owned": retained,
     }
+    if before_enable is not None:
+        before_enable()
     _save_update(settings_path, raw, new_raw, manifest_path, manifest_raw, next_manifest)
     if desired is None:
         return {"removed": removed, "manual_review": manual, "history_preserved": True}
@@ -344,12 +375,13 @@ def install(
     *,
     agent: Agent | None = None,
     guard: bool = False,
+    before_enable: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Install native agent hooks or the existing task-based Claude integration."""
     root, state_dir = Path(root).resolve(), Path(state_dir).resolve()
     entries = native_entries(agent, guard) if agent else legacy_entries(root, state_dir)
     with _locked(state_dir):
-        return _change(root, state_dir, agent, entries)
+        return _change(root, state_dir, agent, entries, before_enable)
 
 
 def uninstall(root: Path, state_dir: Path, *, agent: Agent | None = None) -> dict[str, Any]:

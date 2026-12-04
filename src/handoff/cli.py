@@ -374,10 +374,9 @@ def agent_install(
     ] = False,
 ) -> None:
     """Merge decision hooks into this agent's checkout settings."""
-    from handoff.infrastructure.integration import install
+    from handoff.application.agent_setup import configure_agent
 
-    app = app_for(ctx)
-    result = install(app.root, app.state_dir, agent=provider, guard=guard)
+    result = configure_agent(ctx.obj["root"], provider, state_dir=ctx.obj["state_dir"], guard=guard)
     output(result)
     if result["manual_review"]:
         raise typer.Exit(1)
@@ -386,10 +385,9 @@ def agent_install(
 @agents_cli.command("uninstall")
 def agent_uninstall(ctx: typer.Context, provider: Agent) -> None:
     """Remove this installation's hooks and report any user-modified entries."""
-    from handoff.infrastructure.integration import uninstall
+    from handoff.application.agent_setup import configure_agent
 
-    app = app_for(ctx)
-    result = uninstall(app.root, app.state_dir, agent=provider)
+    result = configure_agent(ctx.obj["root"], provider, state_dir=ctx.obj["state_dir"], remove=True)
     output(result)
     if result["manual_review"]:
         raise typer.Exit(1)

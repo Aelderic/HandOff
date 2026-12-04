@@ -12,6 +12,7 @@ from handoff.application.context import (
 )
 from handoff.domain.decisions import is_global, matches_scope
 from handoff.domain.models import validate_relative_path
+from handoff.infrastructure.agent_state import get_agent_state
 from handoff.infrastructure.git import register
 
 
@@ -29,13 +30,19 @@ def _bounded(text: str, fallback: str, budget: int) -> str:
     return ""
 
 
-def lookup_guidance(root: Path, path: str | None, *, state_dir: Path | None = None) -> Guidance:
+def lookup_guidance(
+    root: Path, path: str | None, *, state_dir: Path | None = None, provider: str | None = None
+) -> Guidance:
     """Match a structured edit path, or return only global rules at session start."""
     if path is not None:
         validate_relative_path(path)
     checkout = register(root)
     if path is not None:
         path = (root.resolve() / path).relative_to(checkout.root).as_posix()
+    if state_dir is None and provider is not None:
+        state_dir = get_agent_state(checkout, provider)
+        if state_dir is not None and not state_dir.is_dir():
+            return Guidance()
     objects = ObservationObjects()
     snapshot = capture_inputs(
         checkout, (state_dir or default_state_dir(checkout)).resolve(), objects, kind="brief_inputs"
