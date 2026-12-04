@@ -4,6 +4,7 @@ import json
 import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -41,8 +42,24 @@ def test_installed_command_applies_private_exclusions_without_inheriting_state(
     policy.write_text(json.dumps({"exclude_patterns": [SOURCE]}))
     runner = CliRunner()
     monkeypatch.chdir(project)
-    installed = runner.invoke(cli, ["--state-dir", str(state), "agent", "install", "gemini"])
-    assert installed.exit_code == 0, installed.output
+    # An installer process releases its checkout lease before the agent starts.
+    # Windows keeps its storage directory in place for the life of that lease.
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-m",
+            "handoff",
+            "--state-dir",
+            str(state),
+            "agent",
+            "install",
+            "gemini",
+        ],
+        cwd=project,
+        check=True,
+        capture_output=True,
+    )
     path = project / SETTINGS_PATHS[Agent.gemini]
     assert str(tmp_path) not in path.read_text()
     callback = json.loads(path.read_text())["hooks"]["AfterTool"][0]["hooks"][0]["command"]
