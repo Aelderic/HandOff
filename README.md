@@ -15,23 +15,21 @@ an optional hook integration. HandOff runs locally without a model or an API key
 
 ## Install
 
-On **macOS or Linux**, install Git and run these commands in a terminal.
+Install Git and clone HandOff, or download and extract the source ZIP. Run the
+installation command from the directory containing `pyproject.toml`.
 
 ```sh
 git clone https://github.com/Aelderic/handoff.git
 cd handoff
-sh install.sh
 ```
 
-The installer downloads uv and Python 3.12 if needed and installs the CLI and
-browser interface for your user. Open a new terminal if prompted, then run
-`handoff --version`. To update, pull changes in the HandOff source folder and
-rerun the installer. To remove the installed tool, run `uv tool uninstall handoff-local`.
+- **macOS and Linux:** run `sh install.sh`. The script installs uv and Python 3.12 if needed.
+- **Windows (PowerShell):** install uv with `winget install --id=astral-sh.uv -e` if needed. In a new terminal in the source directory, run `uv tool install --python 3.12 '.[gui]'`, then `uv tool update-shell`.
 
-If you already use uv, you can install from the source folder with
-`uv tool install --python 3.12 '.[gui]'`. For a CLI-only install, omit the
-extra and use `uv tool install --python 3.12 .`. Native Windows support would
-require changes to file locking and process management.
+Open a new terminal and run `handoff --version`. For a CLI-only install on any
+platform, use `uv tool install --python 3.12 .`. To update, pull the current source
+and rerun the shell installer or add `--reinstall-package handoff-local` to the uv
+install command. To remove the tool, run `uv tool uninstall handoff-local`.
 
 ## Try it with two teammates' checkouts
 
