@@ -103,3 +103,22 @@ def test_legacy_cache_and_failed_replacement_preserve_delivery(
         raise BrokenPipeError
     assert deliver(original) == ""
     assert revised.rules[0].wording in deliver(revised)
+
+
+def test_rollback_repeats_the_source_reference_for_a_restored_rule(
+    deliver: Callable[[Guidance], str],
+) -> None:
+    original = Rule("old", "decisions/old.md", "Keep identifiers as strings. " * 8)
+    replacement = Rule("new", "decisions/new.md", "Use numeric identifiers.")
+    previous = Guidance(
+        (original,), budget=100, snapshot_id="before", effective_ids=frozenset({"old"})
+    )
+    updated = Guidance(
+        (replacement,), budget=100, snapshot_id="after", effective_ids=frozenset({"new"})
+    )
+    reference = deliver(previous)
+    assert original.path in reference and original.wording not in reference
+    assert deliver(previous) == ""
+    assert replacement.wording in deliver(updated)
+    assert deliver(previous) == reference
+    assert deliver(previous) == ""

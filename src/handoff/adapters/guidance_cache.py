@@ -34,7 +34,10 @@ def _pending_context(db: sqlite3.Connection, session: bytes, guidance: Guidance)
             # make that decision current again after the agent saw its replacement.
             if known:
                 active = {_digest(decision_id) for decision_id in guidance.effective_ids}
-                removed = known.keys() - active - {_CATALOG, _OVERFLOW}
+                # A compact source pointer describes one catalog. A replacement
+                # or rollback can make the earlier pointer relevant again.
+                removed = known.keys() - active - {_CATALOG}
+                known.pop(_OVERFLOW, None)
             updates.append((session, _CATALOG, generation))
 
     pending = []
