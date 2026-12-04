@@ -243,42 +243,41 @@ function renderDecisions() {
     proposals.append(row);
   }
 }
-/** Open the complete application-supplied decision record for inspection. */
 function showDecision(record) {
-  const detail = $("#decision-detail");
-  detail.replaceChildren();
   const heading = node("div", "detail-heading");
   heading.append(node("h2", "", record.title), badge(record.effective_state));
-  detail.append(
-    heading,
-    node("p", "", record.applies_to.join(" · ") || "No declared scope"),
-  );
-  const section = node("div", "detail-section");
-  section.append(
-    node("h3", "", "Protected decision wording"),
+
+  const rule = node("section", "detail-section");
+  rule.append(
+    node("h3", "", "Decision"),
     node("div", "detail-protected", record.protected_text),
   );
-  detail.append(section);
-  if (record.checks.length)
-    detail.append(
-      node("div", "source-label", `Linked checks: ${record.checks.join(", ")}`),
-    );
-  detail.append(
-    node(
-      "div",
-      "source-label",
-      `Source: ${record.path}\nSHA-256: ${record.document_sha256}`,
-    ),
-  );
-  const raw = record.raw_text;
-  if (raw) {
-    const complete = node("details", "receipt-toggle");
-    complete.append(
-      node("summary", "", "Complete source document"),
-      node("pre", "", raw),
-    );
-    detail.append(complete);
+
+  const metadata = node("dl", "decision-metadata");
+  for (const [label, values] of [
+    ["Applies to", record.applies_to],
+    ["Linked checks", record.checks],
+  ]) {
+    if (!values.length) continue;
+    const field = node("div");
+    field.append(node("dt", "", label));
+    for (const value of values) {
+      const entry = node("dd");
+      entry.append(node("code", "", value));
+      field.append(entry);
+    }
+    metadata.append(field);
   }
+
+  const source = node("details", "receipt-toggle");
+  source.append(
+    node("summary", "", "Source and version"),
+    node("p", "source-label", record.path),
+    node("p", "source-label", `SHA-256: ${record.document_sha256}`),
+  );
+  if (record.raw_text) source.append(node("pre", "", record.raw_text));
+
+  $("#decision-detail").replaceChildren(heading, rule, metadata, source);
   $("#decision-dialog").showModal();
 }
 /** Rebuild task controls from activeTask/currentBriefs, or show the start form. */

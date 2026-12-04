@@ -266,3 +266,34 @@ def test_proposal_template_preserves_unsaved_markdown(browser: Any, app: App) ->
             playwright.expect(use_template).to_be_enabled()
         finally:
             page.close()
+
+
+def test_decision_puts_the_rule_before_source_metadata(browser: Any, app: App) -> None:
+    decision_path = app.root / "docs/decisions/customer-identifiers.md"
+    decision_path.write_text(
+        decision_path.read_text().replace(
+            "Keep customer identifiers as strings.", "Preserve the literal <b>customer ID</b>."
+        )
+    )
+    record = app.decisions()[0]
+    with serve(app) as url:
+        page = browser.new_page()
+        try:
+            page.goto(url)
+            page.get_by_role("button", name="Preserve customer identifiers", exact=False).click()
+            dialog = page.get_by_role("dialog")
+            rule = dialog.locator(".detail-protected")
+            assert rule.text_content() == record["protected_text"]
+            assert rule.locator("b").count() == 0
+            playwright.expect(
+                dialog.get_by_text("preserve-leading-zeros", exact=True)
+            ).to_be_visible()
+            raw = dialog.locator("details pre")
+            playwright.expect(raw).to_be_hidden()
+            dialog.get_by_text("Source and version", exact=True).click()
+            assert raw.text_content() == decision_path.read_text()
+            playwright.expect(
+                dialog.get_by_text(f"SHA-256: {record['document_sha256']}")
+            ).to_be_visible()
+        finally:
+            page.close()
