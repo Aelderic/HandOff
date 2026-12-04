@@ -4,6 +4,7 @@ Tests use real Git files and SQLite history in temporary directories. Selected
 failure points are replaced to verify retry recovery and evidence preservation.
 """
 
+import io
 import json
 import os
 import shutil
@@ -14,6 +15,7 @@ from typing import Any
 import pytest
 
 import handoff.application.proposals as application_module
+from handoff.adapters.claude_code import run_hook
 from handoff.application import App
 from handoff.domain.errors import (
     ActiveTaskConflict,
@@ -321,6 +323,70 @@ def test_delivery_observations_do_not_rewrite_prepared_receipts(app: App) -> Non
     assert app.review_task()["findings"]["delivery_unconfirmed"]
     app.record_delivery(prepared["brief_id"], "adapter_returned", original_receipt["text_sha256"])
     assert not app.review_task()["findings"]["delivery_unconfirmed"]
+
+
+def test_prompt_reuses_only_the_last_confirmed_brief_in_its_generation(app: App) -> None:
+    session = "hook-session"
+    app.start_task("Change the importer", ["customer_app/importer.py"], session_id=session)
+
+    def emit(name: str = "UserPromptSubmit", **fields: str) -> str:
+        payload = {"hook_event_name": name, "cwd": str(app.root), "session_id": session, **fields}
+        output, error = io.StringIO(), io.StringIO()
+        run_hook(app, io.StringIO(json.dumps(payload)), output, error)
+        assert not error.getvalue()
+        return (
+            json.loads(output.getvalue()).get("hookSpecificOutput", {}).get("additionalContext", "")
+        )
+
+    # Preparing or exporting a brief gives no evidence of a return to this host.
+    explicit = app.prepare_task()
+    app.record_delivery(explicit["brief_id"], "exported", explicit["receipt"]["text_sha256"])
+    initial = emit(prompt="First prompt")
+    assert initial == explicit["text"]
+    assert emit(prompt="Different prompt") == ""
+    assert len(app.briefs()) == 2
+
+    # A change outside the rendered brief still gets validated. A quiet hook
+    # should neither save a new brief nor retain unreferenced source bytes.
+    config = app.root / ".handoff/config.toml"
+    config.write_bytes(config.read_bytes() + b"\n# project note\n")
+    objects = set(app.objects.root.rglob("*"))
+    assert emit(prompt="Check again") == ""
+    assert set(app.objects.root.rglob("*")) == objects
+    assert len(app.briefs()) == 2
+
+    rule = app.root / "docs/decisions/customer-identifiers.md"
+    original = rule.read_text()
+    rule.write_text(
+        original.replace("Keep customer identifiers as strings.", "Preserve every digit.")
+    )
+    revised = emit(prompt="Continue")
+    assert "Preserve every digit." in revised and revised != initial
+    rule.write_text(original)
+    assert emit(prompt="Continue") == initial
+    assert emit("SessionStart", source="compact") == initial
+    assert emit(prompt="Next") == ""
+    assert app.prepare_task()["delivery_state"] == "prepared"
+
+
+def test_unconfirmed_hook_brief_makes_a_later_reversion_eligible_again(app: App) -> None:
+    app.start_task("Record changes", ["customer_app/importer.py"], session_id="session")
+
+    def prepare() -> dict[str, Any]:
+        return app.prepare_task(kind="brief_inputs", reuse_returned=True)
+
+    original = prepare()
+    app.record_delivery(
+        original["brief_id"], "adapter_returned", original["receipt"]["text_sha256"]
+    )
+    source = app.root / "docs/decisions/customer-identifiers.md"
+    content = source.read_bytes()
+    source.write_bytes(content.replace(b"as strings", b"as text"))
+    # A write or its receipt can fail. The host may have seen this revision.
+    assert prepare()["delivery_state"] == "prepared"
+    source.write_bytes(content)
+    restored = prepare()
+    assert restored["text"] == original["text"] and restored["delivery_state"] == "prepared"
 
 
 def test_later_export_preserves_observed_adapter_delivery(app: App) -> None:

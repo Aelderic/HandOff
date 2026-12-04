@@ -170,6 +170,8 @@ class BriefConfig(FrozenModel):
 
     # Keep the supported ceiling aligned with selection.HARD_LIMIT and delivery checks.
     max_utf8_bytes: int = Field(default=8000, ge=1, le=8000, strict=True)
+    # Automatic native guidance can have a smaller allowance than an explicit brief.
+    max_hook_utf8_bytes: int = Field(default=2048, ge=1, le=8000, strict=True)
 
 
 class ProjectConfig(FrozenModel):

@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import importlib.metadata
+import io
 import json
 import os
 import platform
@@ -26,6 +27,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 # Identical settings keep workload size, rather than configuration, the variable.
 CONFIG = """schema_version = 1
@@ -187,6 +189,70 @@ def _series(operation: Callable[[], dict[str, Any]], repeats: int) -> dict[str, 
     }
 
 
+def measure_native_context(directory: Path) -> dict[str, Any]:
+    """Replay a Claude session and count only the text HandOff adds to the model."""
+    from handoff.adapters import guidance_cache
+    from handoff.adapters.native_hooks import run_native_hook
+
+    root = directory / "hook-checkout"
+    generate_workload(root, 3)
+    global_rule = root / "docs/decisions/0000-rule.md"
+    global_rule.write_text(
+        global_rule.read_text(encoding="utf-8").replace("customer_app/feature_0000.py", "**"),
+        encoding="utf-8",
+    )
+    # The host starts a fresh context after compaction, keeping the same session ID.
+    timeline = [
+        "startup",
+        "0001",
+        "0002",
+        "0001",
+        "0002",
+        "0001",
+        "0002",
+        "compact",
+        "0001",
+        "0001",
+    ]
+    events = []
+    with patch.object(guidance_cache, "user_cache_path", return_value=directory / "cache"):
+        for step in timeline:
+            event: dict[str, Any] = {
+                "cwd": str(root),
+                "session_id": "benchmark",
+                "transcript_path": str(directory / "unused.jsonl"),
+            }
+            if step in ("startup", "compact"):
+                phase = "start"
+                event.update(hook_event_name="SessionStart", source=step)
+            else:
+                phase = "before"
+                event.update(
+                    hook_event_name="PreToolUse",
+                    tool_name="Edit",
+                    tool_input={"file_path": str(root / f"customer_app/feature_{step}.py")},
+                )
+            output = io.StringIO()
+            run_native_hook(
+                "claude",
+                phase,
+                root,
+                state_dir=directory / "state",
+                stdin=io.StringIO(json.dumps(event)),
+                stdout=output,
+            )
+            payload = json.loads(output.getvalue())
+            context = payload.get("hookSpecificOutput", {}).get("additionalContext", "")
+            events.append({"event": step, "context": context})
+    return {
+        "events": events,
+        "events_with_context": sum(bool(item["context"]) for item in events),
+        "additional_context_utf8_bytes": sum(
+            len(item["context"].encode("utf-8")) for item in events
+        ),
+    }
+
+
 def _directory_bytes(path: Path) -> int:
     """Sum logical file sizes below path; this is not allocated filesystem space."""
     return sum(file.stat().st_size for file in path.rglob("*") if file.is_file())
@@ -282,8 +348,11 @@ def benchmark_workload(directory: Path, count: int, repeats: int) -> dict[str, A
             "omitted_group_count": len(brief["receipt"]["omitted_groups"]),
         }
 
+    received_context = False
+
     def hook() -> dict[str, Any]:
         """Spawn the CLI with a host-shaped event and measure its actual response."""
+        nonlocal received_context
         event = {
             "hook_event_name": "UserPromptSubmit",
             "session_id": "benchmark-session",
@@ -309,13 +378,18 @@ def benchmark_workload(directory: Path, count: int, repeats: int) -> dict[str, A
             return {"outcome": "failed", "returncode": result.returncode}
         response = json.loads(result.stdout)
         context = response.get("hookSpecificOutput", {}).get("additionalContext")
+        diagnostic = bool(result.stderr.strip())
+        context_bytes = None
+        if isinstance(context, str) and context:
+            received_context = True
+            context_bytes = len(context.encode("utf-8"))
+        elif response == {} and received_context and not diagnostic:
+            context_bytes = 0
         return {
-            "outcome": "ok" if isinstance(context, str) else "degraded",
-            "context_utf8_bytes": len(context.encode("utf-8"))
-            if isinstance(context, str)
-            else None,
-            "snapshot_kind": "brief_inputs" if isinstance(context, str) else None,
-            "diagnostic_present": bool(result.stderr.strip()),
+            "outcome": "ok" if context_bytes is not None else "degraded",
+            "context_utf8_bytes": context_bytes,
+            "snapshot_kind": "brief_inputs" if context_bytes is not None else None,
+            "diagnostic_present": diagnostic,
             "system_message": response.get("systemMessage"),
         }
 
@@ -402,6 +476,7 @@ def run_benchmarks(counts: list[int], repeats: int) -> dict[str, Any]:
                 "reason": "No GUI memory profiler, live host usage collector, model trial or installation-size measurement is part of this benchmark.",
             },
             "fresh_process_cli_help": _series(cli_help, repeats),
+            "native_hook_context": measure_native_context(directory),
             "workloads": [],
         }
         for count in counts:

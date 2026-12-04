@@ -11,9 +11,21 @@ import pytest
 
 from handoff.adapters import guidance_cache, native_hooks
 from handoff.adapters.codex_patch import patch_paths
-from handoff.application.agent_guidance import Guidance
+from handoff.application.agent_guidance import Guidance, Rule
 
-RULE = "Keep project identifiers stable."
+
+def sample_guidance(
+    wording: str = "Keep project identifiers stable.", question: str = ""
+) -> Guidance:
+    return Guidance(
+        (Rule("ids", "decisions/ids.md", wording),),
+        question,
+        snapshot_id="fixture",
+        effective_ids=frozenset({"ids"}),
+    )
+
+
+RULE = sample_guidance().context
 QUESTION = "Change the accepted decision in decisions/ids.md?"
 EDIT = {
     "claude": ("Edit", "file_path"),
@@ -120,7 +132,7 @@ def test_host_context_envelope_and_relative_path(
         assert provider == expected_provider
         assert root == checkout.resolve() and state_dir == storage
         assert path == (None if phase == "start" else "lib/src/model.py")
-        return Guidance(RULE)
+        return sample_guidance()
 
     monkeypatch.setattr(native_hooks, "lookup_guidance", lookup)
     assert (
@@ -197,23 +209,23 @@ def test_unsupported_tools_unscoped_events_and_escaped_paths_skip_lookup(
 def test_cache_tracks_changed_context_per_session_and_resets_after_clear(
     checkout: Path, private_cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    current = "first private rule"
+    current = sample_guidance("first private rule")
     monkeypatch.setattr(
         native_hooks,
         "lookup_guidance",
-        lambda root, path, **kwargs: Guidance(current if path else ""),
+        lambda root, path, **kwargs: current if path else Guidance(),
     )
     edit = event("copilot", "after", checkout)
     edit["toolArgs"] = json.dumps(edit["toolArgs"])
-    assert invoke("copilot", "after", checkout, edit) == {"additionalContext": current}
+    assert invoke("copilot", "after", checkout, edit) == {"additionalContext": current.context}
     assert invoke("copilot", "after", checkout, edit) == {}
     assert invoke("copilot", "after", checkout, {**edit, "sessionId": "another"}) == {
-        "additionalContext": current
+        "additionalContext": current.context
     }
-    current = "updated private rule"
-    assert invoke("copilot", "after", checkout, edit) == {"additionalContext": current}
+    current = sample_guidance("updated private rule")
+    assert invoke("copilot", "after", checkout, edit) == {"additionalContext": current.context}
     assert invoke("copilot", "start", checkout, event("copilot", "start", checkout)) == {}
-    assert invoke("copilot", "after", checkout, edit) == {"additionalContext": current}
+    assert invoke("copilot", "after", checkout, edit) == {"additionalContext": current.context}
     saved = (private_cache / "hooks" / "receipts.sqlite3").read_bytes()
     for sensitive in (
         str(checkout),
@@ -221,7 +233,7 @@ def test_cache_tracks_changed_context_per_session_and_resets_after_clear(
         "private-change",
         "private-result",
         "src/model.py",
-        current,
+        current.rules[0].wording,
     ):
         assert sensitive.encode() not in saved
 
@@ -229,7 +241,7 @@ def test_cache_tracks_changed_context_per_session_and_resets_after_clear(
 def test_unavailable_cache_and_failed_output_do_not_hide_future_advice(
     checkout: Path, private_cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(native_hooks, "lookup_guidance", lambda *args, **kwargs: Guidance(RULE))
+    monkeypatch.setattr(native_hooks, "lookup_guidance", lambda *args, **kwargs: sample_guidance())
     payload = event("copilot", "after", checkout)
 
     class BrokenOutput(io.StringIO):
@@ -288,7 +300,7 @@ def test_compaction_silently_resets_only_the_current_session(
 
     def lookup(root: Path, path: str | None, **kwargs: Any) -> Guidance:
         lookups.append(path)
-        return Guidance(RULE)
+        return sample_guidance()
 
     monkeypatch.setattr(native_hooks, "lookup_guidance", lookup)
     edit = event(provider, "after", checkout)
@@ -304,6 +316,34 @@ def test_compaction_silently_resets_only_the_current_session(
     assert len(lookups) == before
     assert invoke(provider, "after", checkout, other) == {}
     assert invoke(provider, "after", checkout, edit)
+
+
+def test_unavailable_rules_during_claude_compaction_do_not_suppress_restored_guidance(
+    checkout: Path,
+) -> None:
+    example = Path(__file__).resolve().parents[2] / "examples/customer-project"
+    shutil.copytree(example, checkout, dirs_exist_ok=True)
+    subprocess.run(["git", "init", "--quiet", str(checkout)], check=True)
+    edit = event("claude", "before", checkout, "customer_app/importer.py")
+    original = invoke("claude", "before", checkout, edit)
+    assert (
+        "Keep customer identifiers as strings."
+        in original["hookSpecificOutput"]["additionalContext"]
+    )
+    assert invoke("claude", "before", checkout, edit) == {}
+
+    record = checkout / "docs/decisions/customer-identifiers.md"
+    accepted = record.read_bytes()
+    record.write_text("An incomplete edit while the session compacts.")
+    start = {**event("claude", "start", checkout), "source": "compact"}
+    assert invoke("claude", "start", checkout, {**start, "cwd": str(checkout.parent)}) == {}
+    record.write_bytes(accepted)
+    assert invoke("claude", "before", checkout, edit) == {}
+
+    record.write_text("An incomplete edit while the session compacts.")
+    assert invoke("claude", "start", checkout, start) == {}
+    record.write_bytes(accepted)
+    assert invoke("claude", "before", checkout, edit) == original
 
 
 @pytest.mark.parametrize("provider", ["gemini", "copilot"])
@@ -360,7 +400,7 @@ def test_codex_patch_uses_all_local_headers_in_one_lookup(
 
     def lookup(root: Path, paths: tuple[str, ...], **kwargs: Any) -> Guidance:
         calls.append(paths)
-        return Guidance(RULE, QUESTION)
+        return sample_guidance(question=QUESTION)
 
     monkeypatch.setattr(native_hooks, "lookup_guidance", lookup)
     payload = codex_patch(cwd, command)
@@ -438,6 +478,44 @@ def test_codex_started_in_subdirectory_guards_sibling_decision(checkout: Path) -
         "Keep customer identifiers as strings." in result["hookSpecificOutput"]["additionalContext"]
     )
     assert (checkout / "docs/decisions/customer-identifiers.md").is_file()
+
+
+def test_codex_delivers_the_delta_and_recovers_matching_rules_after_compaction(
+    checkout: Path,
+) -> None:
+    subprocess.run(["git", "init", "--quiet", str(checkout)], check=True)
+    records = checkout / "docs/decisions"
+    records.mkdir(parents=True)
+    for name, scope, wording in (
+        ("global", "**", "Preserve public APIs."),
+        ("importer", "import.py", "Keep leading zeros."),
+        ("reports", "report.py", "Use UTC timestamps."),
+    ):
+        (records / f"{name}.md").write_text(
+            f"---\nschema_version: 1\nid: {name}\nstatus: accepted\napplies_to: ['{scope}']\n"
+            f"---\n# {name}\n\n## Decision\n\n{wording}\n"
+        )
+
+    def edit(*paths: str) -> str:
+        operations = "\n".join(f"*** Add File: {path}\n+pass" for path in paths)
+        event = codex_patch(checkout, f"*** Begin Patch\n{operations}\n*** End Patch")
+        response = invoke("codex", "before", checkout, event)
+        return response.get("hookSpecificOutput", {}).get("additionalContext", "")
+
+    first = edit("import.py")
+    assert "Preserve public APIs." in first and "Keep leading zeros." in first
+    second = edit("import.py", "report.py")
+    assert "Use UTC timestamps." in second
+    assert "Preserve public APIs." not in second and "Keep leading zeros." not in second
+    assert edit("import.py") == edit("report.py") == ""
+    compact = {
+        "session_id": "codex-private",
+        "cwd": str(checkout),
+        "hook_event_name": "PostCompact",
+        "trigger": "auto",
+    }
+    assert invoke("codex", "compact", checkout, compact) == {}
+    assert edit("import.py") == first
 
 
 @pytest.mark.parametrize("opening", ["", "<<EOF", "<<'EOF'", '<<"EOF"'])

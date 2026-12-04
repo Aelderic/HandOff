@@ -93,7 +93,7 @@ def test_fast_preparation_protocol_and_delivery_after_output(tmp_path: Path) -> 
     result = json.loads(output.getvalue())
     assert result["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
     assert "Do not remove leading zeros." in result["hookSpecificOutput"]["additionalContext"]
-    assert ("prepare", {"kind": "brief_inputs", "paths": None}) in app.calls
+    assert ("prepare", {"kind": "brief_inputs", "paths": None, "reuse_returned": True}) in app.calls
     assert app.calls[-1][0:3] == ("delivery", "brief", "adapter_returned")
     assert error.getvalue() == ""
 
@@ -108,8 +108,12 @@ def test_stop_never_prepares_or_closes(tmp_path: Path) -> None:
 def test_no_task_never_invents_baseline(tmp_path: Path) -> None:
     app = ApplicationDouble(tmp_path)
     app.active = None
-    result = handle_event(app, event(tmp_path))
-    assert "no active task" in result["hookSpecificOutput"]["additionalContext"]
+    result = handle_event(app, event(tmp_path, "SessionStart", source="startup"))
+    assert "no active task" in result["systemMessage"] and "hookSpecificOutput" not in result
+    assert handle_event(app, event(tmp_path)) == {}
+    assert handle_event(app, event(tmp_path, "SessionStart", source="compact")) == {}
+    tool = event(tmp_path, "PostToolUse", tool_name="Edit", tool_input={}, tool_use_id="tool-1")
+    assert handle_event(app, tool) == {}
     assert app.calls == []
 
 
@@ -133,10 +137,13 @@ def test_compaction_restores_generation_and_duplicate_tools_are_scoped(tmp_path:
     assert compact["hookSpecificOutput"]["hookEventName"] == "SessionStart"
     assert app.generation == 1
     assert handle_event(app, tool) != {}
-    assert ("prepare", {"kind": "brief_inputs", "paths": ["importer.py"]}) in app.calls
+    assert (
+        "prepare",
+        {"kind": "brief_inputs", "paths": ["importer.py"], "reuse_returned": False},
+    ) in app.calls
 
 
-def test_identical_legitimate_prompts_are_not_deduplicated(tmp_path: Path) -> None:
+def test_identical_prompts_still_check_current_project_inputs(tmp_path: Path) -> None:
     app = ApplicationDouble(tmp_path)
     handle_event(app, event(tmp_path))
     handle_event(app, event(tmp_path))

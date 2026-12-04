@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, TextIO
 
 from handoff.adapters.codex_patch import patch_paths
-from handoff.adapters.guidance_cache import delivery_needed
+from handoff.adapters.guidance_cache import delivery_context
 from handoff.adapters.hook_io import HookDeadline, deadline, read_event
 from handoff.application.agent_guidance import Guidance, lookup_guidance
 from handoff.domain.models import validate_relative_path
@@ -136,7 +136,13 @@ def _guidance(
             # These two hosts only use pre-edit hooks to review decision sources.
             # Their post-edit hook supplies scoped guidance for ordinary files.
             return None
-    return session, lookup_guidance(root, path, state_dir=state_dir, provider=provider)
+    try:
+        guidance = lookup_guidance(root, path, state_dir=state_dir, provider=provider)
+    except (Exception, HookDeadline):
+        # A validated start still resets the session's receipts after compaction
+        # or a clear, even when the current decision files cannot be read.
+        guidance = Guidance()
+    return session, guidance
 
 
 def _response(provider: str, phase: str, context: str, question: str) -> dict[str, Any]:
@@ -186,12 +192,14 @@ def run_native_hook(
         output.flush()
         return 0
     session, guidance = advice
-    context = guidance.context if phase != "before" or provider in {"claude", "codex"} else ""
     question = guidance.question if guard and phase == "before" else ""
-    with delivery_needed(
-        root, provider, session, context, restart=phase in {"start", "compact"}
-    ) as needed:
-        response = _response(provider, phase, context if needed else "", question)
+    if phase == "before" and provider not in {"claude", "codex"}:
+        # A guard-only hook must not claim the model saw the matching wording.
+        guidance = Guidance()
+    with delivery_context(
+        root, provider, session, guidance, restart=phase in {"start", "compact"}
+    ) as context:
+        response = _response(provider, phase, context, question)
         output.write(json.dumps(response) + "\n")
         output.flush()
     return 0
