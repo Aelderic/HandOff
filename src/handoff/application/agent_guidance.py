@@ -1,5 +1,6 @@
 """Look up current decision wording for a native agent without starting a task."""
 
+from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,22 +13,79 @@ from handoff.application.context import (
 )
 from handoff.domain.decisions import is_global, matches_scope
 from handoff.domain.models import validate_relative_path
+from handoff.domain.selection import HARD_LIMIT
 from handoff.infrastructure.agent_state import get_agent_state
 from handoff.infrastructure.git import Checkout, register
 
 
 @dataclass(frozen=True)
+class Rule:
+    id: str
+    path: str
+    wording: str
+
+    @property
+    def block(self) -> str:
+        return f"{self.path}\n{self.wording}"
+
+
+def _join_within_budget(header: str, parts: Iterable[str], budget: int) -> str:
+    """Count full UTF-8 parts, separators and header before joining the result."""
+    size = len(header.encode("utf-8"))
+    if size > budget:
+        return ""
+    lines = [header]
+    for part in parts:
+        size += 1 + len(part.encode("utf-8"))
+        if size > budget:
+            return ""
+        lines.append(part)
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True)
 class Guidance:
-    context: str = ""
+    rules: tuple[Rule, ...] = ()
     question: str = ""
+    budget: int = HARD_LIMIT
+    snapshot_id: str = ""
+    effective_ids: frozenset[str] = frozenset()
+
+    def render(self, rules: tuple[Rule, ...]) -> tuple[str, bool]:
+        """Render selected rules and indicate whether their full wording was included."""
+        if not rules:
+            return "", True
+        body = _join_within_budget("HandOff decisions", (r.block for r in rules), self.budget)
+        if body:
+            return body, True
+        references = _join_within_budget(
+            "Read the Decision section in", (r.path for r in rules), self.budget
+        )
+        if references:
+            return references, False
+        hint = "Review matching decisions in handoff ui."
+        return (hint if len(hint.encode("utf-8")) <= self.budget else ""), False
+
+    @property
+    def context(self) -> str:
+        return self.render(self.rules)[0]
 
 
-def _bounded(text: str, fallback: str, budget: int) -> str:
-    """Use a reference when complete wording will not fit. Never clip a project rule."""
-    for candidate in (text, fallback):
-        if len(candidate.encode("utf-8")) <= budget:
-            return candidate
-    return ""
+def _review_question(sources: list[Rule], budget: int) -> str:
+    if not sources:
+        return ""
+    prompt = (
+        "Change this accepted decision?"
+        if len(sources) == 1
+        else f"Change these {len(sources)} accepted decisions?"
+    )
+    # The guard must still ask for review when even a source path exceeds the
+    # model's context budget. Its label is shown in the host's permission UI.
+    return (
+        _join_within_budget(prompt, (r.block for r in sources), budget)
+        or _join_within_budget(prompt, (r.path for r in sources), budget)
+        or prompt
+    )
 
 
 def _edits_source(root: Path, source: str, paths: set[str]) -> bool:
@@ -68,35 +126,19 @@ def lookup_guidance(
     )
     config, decisions = decision_collection(snapshot, objects)
     budget = config.brief.max_utf8_bytes
-    entries: list[str] = []
-    source_paths: list[str] = []
-    source_previews: list[str] = []
+    rules: list[Rule] = []
+    sources: list[Rule] = []
     for record in decisions.effective:
-        source = f"{record.title} ({record.path})"
-        preview = f"{source}\n{record.protected_text}"
         is_source = _edits_source(checkout.root, record.path, paths)
         if is_source or is_global(record) or any(matches_scope(record, item) for item in paths):
-            entries.append(preview)
-        if is_source:
-            source_paths.append(record.path)
-            source_previews.append(preview)
-    question = ""
-    if source_paths:
-        subject = "decision" if len(source_paths) == 1 else "decisions"
-        prompt = f"Change the accepted project {subject} in {', '.join(source_paths)}?"
-        question = _bounded("\n\n".join([prompt, *source_previews]), prompt, budget)
-        if not question:
-            # Preserve a usable confirmation when the inline budget cannot fit the paths.
-            question = (
-                prompt
-                if len(source_paths) == 1
-                else f"Change {len(source_paths)} accepted project decisions? Preview in handoff ui."
-            )
-    if not entries:
-        return Guidance(question=question)
-    context = _bounded(
-        "HandOff project decisions\n\n" + "\n\n".join(entries),
-        "Matching project decisions exceed the inline budget. Preview them with handoff ui.",
-        budget,
+            rule = Rule(record.id, record.path, record.protected_text)
+            rules.append(rule)
+            if is_source:
+                sources.append(rule)
+    return Guidance(
+        rules=tuple(rules),
+        question=_review_question(sources, budget),
+        budget=budget,
+        snapshot_id=snapshot["snapshot_id"],
+        effective_ids=frozenset(record.id for record in decisions.effective),
     )
-    return Guidance(context=context, question=question)
