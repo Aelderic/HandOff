@@ -12,7 +12,7 @@ from handoff.application.context import (
     default_state_dir,
 )
 from handoff.domain.decisions import is_global, matches_scope
-from handoff.domain.errors import NotFound
+from handoff.domain.errors import NotFound, UnsupportedInput
 from handoff.domain.models import DecisionSet, ProjectConfig, validate_relative_path
 from handoff.domain.selection import HARD_LIMIT
 from handoff.infrastructure.agent_state import get_agent_state
@@ -101,24 +101,24 @@ def _render_index(
 
 
 def _render_without_index(
-    rules: tuple[Rule, ...], budget: int, ids: frozenset[str]
+    rules: tuple[Rule, ...], budget: int, ids: frozenset[str], preview: str
 ) -> RenderedGuidance:
     """Make omissions visible when even the ID and source indexes exceed the ceiling."""
-    browse = f"{len(rules)} matched. Browse decisions in handoff ui."
-    if _size(browse) <= budget:
-        remaining = budget - _size(browse)
-        included = set()
-        for rule in sorted(rules, key=lambda r: _size(r.block)):
-            cost = 1 + _size(rule.block)
-            if cost > remaining:
-                break
-            included.add(rule.id)
-            remaining -= cost
-        body = "\n".join([*(r.block for r in rules if r.id in included), browse])
-        return RenderedGuidance(body, frozenset(included), omitted_ids=ids - included)
-    if _size("handoff ui") <= budget:
-        return RenderedGuidance("handoff ui", omitted_ids=ids)
-    return RenderedGuidance(omitted_ids=ids)
+    browse = f"{len(rules)} matched. List IDs with `{preview}`."
+    if _size(browse) > budget:
+        browse = "handoff ui"
+    remaining = budget - _size(browse)
+    if remaining < 0:
+        return RenderedGuidance(omitted_ids=ids)
+    included = set()
+    for rule in sorted(rules, key=lambda r: _size(r.block)):
+        cost = 1 + _size(rule.block)
+        if cost > remaining:
+            break
+        included.add(rule.id)
+        remaining -= cost
+    body = "\n".join([*(r.block for r in rules if r.id in included), browse])
+    return RenderedGuidance(body, frozenset(included), omitted_ids=ids - included)
 
 
 @dataclass(frozen=True)
@@ -129,6 +129,7 @@ class Guidance:
     snapshot_id: str = ""
     effective_ids: frozenset[str] = frozenset()
     provider: str | None = None
+    has_edit_paths: bool = False
 
     def render(self, rules: tuple[Rule, ...]) -> RenderedGuidance:
         """Reserve a lookup for every match before spending spare bytes on exact wording."""
@@ -148,7 +149,12 @@ class Guidance:
         )
         if paths:
             return RenderedGuidance(paths, referenced_ids=ids)
-        return _render_without_index(rules, self.budget, ids)
+        preview = "handoff agent preview"
+        if self.provider:
+            preview += f" --provider {self.provider}"
+        if self.has_edit_paths:
+            preview += " --path FILE"
+        return _render_without_index(rules, self.budget, ids, preview)
 
     @property
     def context(self) -> str:
@@ -223,8 +229,11 @@ def lookup_guidance(
 ) -> Guidance:
     """Resolve all files in one structured edit against the same version of the rules."""
     inputs = (path,) if isinstance(path, str) else path or ()
-    for item in inputs:
-        validate_relative_path(item)
+    try:
+        for item in inputs:
+            validate_relative_path(item)
+    except ValueError as exc:
+        raise UnsupportedInput(str(exc)) from exc
     if checkout is None:
         checkout = register(root)
     base = root.resolve().relative_to(checkout.root)
@@ -250,4 +259,5 @@ def lookup_guidance(
         snapshot_id=snapshot_id,
         effective_ids=frozenset(record.id for record in decisions.effective),
         provider=provider,
+        has_edit_paths=bool(paths),
     )

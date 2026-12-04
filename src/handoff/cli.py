@@ -20,7 +20,7 @@ from click.core import ParameterSource
 
 from handoff import __version__, cli_display
 from handoff.application import App
-from handoff.domain.errors import HandOffError, SaveConflict
+from handoff.domain.errors import HandOffError, SaveConflict, StorageUnavailable
 from handoff.infrastructure.common import atomic_write
 from handoff.infrastructure.hook_definitions import Agent
 
@@ -409,6 +409,64 @@ def agent_uninstall(ctx: typer.Context, provider: Agent) -> None:
     present(ctx, result, cli_display.agent_setup)
     if result["manual_review"]:
         raise typer.Exit(1)
+
+
+@agents_cli.command("preview")
+def agent_preview(
+    ctx: typer.Context,
+    path: Annotated[
+        list[Path] | None,
+        typer.Option(help="File relative to --root. Repeat to preview a multi-file edit."),
+    ] = None,
+    provider: Annotated[
+        Agent | None,
+        typer.Option(help="Use this agent's registered capture policy and references."),
+    ] = None,
+    show_context: Annotated[
+        bool,
+        typer.Option(
+            "--show-context", help="Write only the exact UTF-8 context, with no added newline."
+        ),
+    ] = False,
+) -> None:
+    """Measure fresh hook context before session deduplication. Omit paths for startup rules."""
+    from handoff.application.agent_guidance import lookup_guidance
+
+    guidance = lookup_guidance(
+        ctx.obj["root"],
+        tuple(item.as_posix() for item in path or ()),
+        state_dir=ctx.obj["state_dir"],
+        provider=provider,
+    )
+    if not guidance.snapshot_id:
+        raise StorageUnavailable("The agent's registered private state directory is unavailable.")
+    rendered = guidance.render(guidance.rules)
+    context_bytes = rendered.text.encode("utf-8")
+    if show_context:
+        # A byte stream also preserves LF and CRLF verbatim on Windows.
+        typer.echo(context_bytes, nl=False)
+        return
+
+    delivery = dict.fromkeys(rendered.included_ids, "full")
+    delivery.update(dict.fromkeys(rendered.referenced_ids, "reference"))
+    delivery.update(dict.fromkeys(rendered.omitted_ids, "omitted"))
+    present(
+        ctx,
+        {
+            "context_utf8_bytes": len(context_bytes),
+            "budget_utf8_bytes": guidance.budget,
+            "decisions": [
+                {
+                    "id": rule.id,
+                    "path": rule.path,
+                    "delivery": delivery[rule.id],
+                    "full_block_utf8_bytes": len(rule.block.encode("utf-8")),
+                }
+                for rule in guidance.rules
+            ],
+        },
+        cli_display.agent_preview,
+    )
 
 
 @agents_cli.command("hook", hidden=True)

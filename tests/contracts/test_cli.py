@@ -88,6 +88,65 @@ def test_preview_is_read_only_and_init_is_repeatable(checkout: tuple[Path, Path]
     assert json.loads(second.stdout)["effective"] == 1
 
 
+def test_agent_preview_measures_native_context_without_writing_state(
+    checkout: tuple[Path, Path],
+) -> None:
+    from typer.testing import CliRunner
+
+    from handoff.cli import cli
+
+    root, state = checkout
+    source = root / "docs/decisions/customer-identifiers.md"
+    source.write_text(
+        source.read_text(encoding="utf-8").replace("Keep customer", "Conserver les clés"),
+        encoding="utf-8",
+        newline="\r\n",
+    )
+    runner = CliRunner()
+    options = ["--root", str(root), "--state-dir", str(state)]
+    preview = [*options, "agent", "preview", "--provider", "gemini"]
+    target = "customer_app/importer.py"
+
+    startup = runner.invoke(cli, preview)
+    assert startup.exit_code == 0, startup.output
+    assert json.loads(startup.output) == {
+        "context_utf8_bytes": 0,
+        "budget_utf8_bytes": 2048,
+        "decisions": [],
+    }
+    scoped = [*preview, "--path", "README.md", "--path", f".{os.sep}{Path(target)}"]
+    report = json.loads(runner.invoke(cli, scoped).output)
+    raw = runner.invoke(cli, [*scoped, "--show-context"])
+    assert raw.exit_code == 0, raw.output
+    assert report["context_utf8_bytes"] == len(raw.stdout_bytes)
+    (decision,) = report["decisions"]
+    assert decision["id"] == "customer-identifiers" and decision["delivery"] == "full"
+    assert 0 < decision["full_block_utf8_bytes"] < report["context_utf8_bytes"]
+    assert not state.exists()
+
+    event = {
+        "hook_event_name": "AfterTool",
+        "cwd": str(root),
+        "tool_name": "replace",
+        "tool_input": {"file_path": target},
+        "tool_response": {},
+    }
+    hook = runner.invoke(
+        cli, [*options, "agent", "hook", "gemini", "after"], input=json.dumps(event)
+    )
+    hook_context = json.loads(hook.output)["hookSpecificOutput"]["additionalContext"]
+    assert raw.stdout_bytes == hook_context.encode("utf-8")
+    assert "Conserver les clés" in hook_context
+
+    config = root / ".handoff/config.toml"
+    original = config.read_text(encoding="utf-8")
+    for budget, expected in ((96, "reference"), (1, "omitted")):
+        config.write_text(original.replace("[brief]", f"[brief]\nmax_hook_utf8_bytes = {budget}"))
+        report = json.loads(runner.invoke(cli, scoped).output)
+        assert report["context_utf8_bytes"] <= report["budget_utf8_bytes"] == budget
+        assert report["decisions"][0] == {**decision, "delivery": expected}
+
+
 def test_terminal_workflow_keeps_full_records_available(
     checkout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -109,6 +168,9 @@ def test_terminal_workflow_keeps_full_records_available(
     assert json.loads(terminal("--json", "agent", "install", "gemini"))["installed"]
     assert "Removed" in terminal("agent", "uninstall", "gemini")
     decision_path = "docs/decisions/customer-identifiers.md"
+    preview = terminal("agent", "preview", "--path", "customer_app/importer.py")
+    assert "of 2,048 UTF-8 bytes" in preview and "customer-identifiers  [full]" in preview
+    assert decision_path in preview
     assert decision_path in terminal("decision", "list")
     started = terminal(
         "task", "start", "Edit customer import", "--path", "customer_app/importer.py"
@@ -135,6 +197,9 @@ def test_terminal_workflow_keeps_full_records_available(
 
 def test_cli_errors_are_bounded_json_on_stderr(checkout: tuple[Path, Path]) -> None:
     root, state = checkout
+    bad_path = command(root, state, "agent", "preview", "--path", "../bad")
+    assert bad_path.returncode == 1 and not bad_path.stdout
+    assert json.loads(bad_path.stderr)["error"]["code"] == "unsupported_input"
     missing = command(root, state, "prepare")
     assert missing.returncode == 1
     assert not missing.stdout

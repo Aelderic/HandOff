@@ -113,16 +113,27 @@ def test_rendering_counts_all_utf8_bytes_and_can_deliver_a_narrower_match_in_ful
         assert ("handoff ui" in hint.text) == (budget >= 10)
 
 
-def test_oversized_index_inlines_what_fits_and_identifies_how_to_find_all_matches() -> None:
+@pytest.mark.parametrize(
+    ("provider", "edit", "command"),
+    [
+        (None, False, "handoff agent preview"),
+        ("codex", True, "handoff agent preview --provider codex --path FILE"),
+    ],
+)
+def test_oversized_index_inlines_what_fits_and_identifies_how_to_find_all_matches(
+    provider: str | None,
+    edit: bool,
+    command: str,
+) -> None:
     rules = (Rule("short", "d/a.md", "Keep IDs."),) + tuple(
         Rule(f"very-long-record-{i}", f"decisions/long-record-{i}.md", "A long rule. " * 20)
         for i in range(12)
     )
-    result = Guidance(budget=100).render(rules)
+    result = Guidance(budget=120, provider=provider, has_edit_paths=edit).render(rules)
     assert result.included_ids == {"short"} and rules[0].wording in result.text
     assert result.omitted_ids == {r.id for r in rules[1:]} and not result.referenced_ids
-    assert "13 matched" in result.text and "handoff ui" in result.text
-    assert len(result.text.encode()) <= 100
+    assert "13 matched" in result.text and f"`{command}`" in result.text
+    assert len(result.text.encode()) <= 120
 
 
 def test_native_hook_has_its_own_allowance_within_the_project_ceiling(checkout: Path) -> None:
