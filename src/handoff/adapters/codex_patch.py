@@ -17,7 +17,14 @@ def patch_paths(event: dict[str, Any]) -> tuple[str, ...]:
     # The wire grammar uses LF or CRLF. Unicode line separators inside patch
     # contents are text, and must never turn a line of source into a path header.
     lines = command.strip().replace("\r\n", "\n").split("\n")
-    if len(lines) < 3 or lines[0] != "*** Begin Patch" or lines[-1] != "*** End Patch":
+    # Codex also accepts these three literal wrappers on native patch input.
+    if lines[0] in {"<<EOF", "<<'EOF'", '<<"EOF"'} and lines[-1] == "EOF":
+        lines = lines[1:-1]
+    if (
+        len(lines) < 3
+        or lines[0].strip() != "*** Begin Patch"
+        or lines[-1].strip() != "*** End Patch"
+    ):
         return ()
 
     paths: dict[str, None] = {}

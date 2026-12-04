@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from handoff.adapters import guidance_cache, native_hooks
+from handoff.adapters.codex_patch import patch_paths
 from handoff.application.agent_guidance import Guidance
 
 RULE = "Keep project identifiers stable."
@@ -437,3 +438,13 @@ def test_codex_started_in_subdirectory_guards_sibling_decision(checkout: Path) -
         "Keep customer identifiers as strings." in result["hookSpecificOutput"]["additionalContext"]
     )
     assert (checkout / "docs/decisions/customer-identifiers.md").is_file()
+
+
+@pytest.mark.parametrize("opening", ["", "<<EOF", "<<'EOF'", '<<"EOF"'])
+def test_codex_accepts_padded_patch_boundaries_and_literal_eof_envelopes(
+    checkout: Path, opening: str
+) -> None:
+    command = "*** Begin Patch  \n*** Add File: notes.md\n+Notes\n  *** End Patch"
+    if opening:
+        command = f"{opening}\n{command}\nEOF"
+    assert patch_paths(codex_patch(checkout, command)) == ("notes.md",)
