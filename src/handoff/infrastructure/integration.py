@@ -1,18 +1,11 @@
-"""Install/remove HandOff's Claude hooks without replacing other user settings.
-
-The checkout keeps settings.local.json; private HandOff storage keeps a manifest
-of the exact hook groups installed. Locks coordinate installers and byte checks
-detect external edits before replacement. No decision documents are changed here.
-"""
+"""Merge checkout hooks and track ownership separately in private HandOff storage."""
 
 from __future__ import annotations
 
 import difflib
-import hashlib
 import json
 import os
-import shlex
-import sys
+import stat
 import tempfile
 import time
 from collections.abc import Iterator
@@ -21,87 +14,83 @@ from pathlib import Path
 from typing import Any
 
 from handoff.domain.errors import SaveConflict, StorageUnavailable, UnsupportedInput
+from handoff.infrastructure.common import digest, fingerprint, is_link
+from handoff.infrastructure.git import safe_path
+from handoff.infrastructure.hook_definitions import (
+    SETTINGS_PATHS,
+    Agent,
+    legacy_entries,
+    native_entries,
+)
+from handoff.infrastructure.locking import try_lock, unlock
 
-# Install only events handled by our adapter. Stop marks review pending; it does
-# not close tasks or automatically execute checks.
-EVENTS = ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop")
 
-
-def _canonical(value: Any) -> bytes:
-    """Encode hook definitions consistently so ownership hashes are repeatable."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
-
-
-def _digest(raw: bytes) -> str:
-    """Fingerprint the exact installed definition recorded in the private manifest."""
-    return hashlib.sha256(raw).hexdigest()
+def _contents(path: Path) -> bytes | None:
+    if is_link(path) or (path.exists() and not path.is_file()):
+        raise UnsupportedInput(f"Integration settings must be a regular file: {path.name}")
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(1_048_577)
+    except FileNotFoundError:
+        return None
+    if len(raw) > 1_048_576:
+        raise UnsupportedInput("Integration settings exceed the supported size limit.")
+    return raw
 
 
 def _read_json(path: Path) -> tuple[dict[str, Any], bytes | None]:
-    """Return parsed settings plus original bytes for later conflict checks.
-
-    An absent file yields an empty object and None; malformed existing content
-    is preserved rather than replaced with defaults.
-    """
-    if path.is_symlink():
-        raise UnsupportedInput(f"Integration settings must not be a symlink: {path.name}")
-    if not path.exists():
+    raw = _contents(path)
+    if raw is None:
         return {}, None
-    raw = path.read_bytes()
-    # Refuse settings over 1 MiB before JSON parsing; preserve the existing file.
-    if len(raw) > 1_048_576:
-        raise UnsupportedInput("Integration settings exceed the supported size limit.")
     try:
         data = json.loads(raw)
     except (ValueError, UnicodeError) as exc:
-        raise SaveConflict(
-            "Existing integration settings are not valid JSON; preserve and repair them first."
-        ) from exc
+        raise SaveConflict(f"Repair invalid JSON in {path.name} before updating hooks.") from exc
     if not isinstance(data, dict):
-        raise SaveConflict("Existing integration settings must be a JSON object.")
+        raise SaveConflict(f"Existing {path.name} must be a JSON object.")
     return data, raw
 
 
-def _atomic_json(path: Path, value: Any, expected: bytes | None) -> None:
-    """Detect ordinary external edits before replacing the settings file.
+def _encode(data: dict[str, Any]) -> bytes:
+    return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode()
 
-    Compare against expected bytes before and after writing a temporary file.
-    Replacement is atomic, but the comparisons do not lock out unrelated editors.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    current = path.read_bytes() if path.exists() else None
-    if current != expected:
+
+def _replace(path: Path, raw: bytes | None, expected: bytes | None) -> None:
+    """Compare original bytes immediately before replacing an unrelated editor's file."""
+    if _contents(path) != expected:
         raise SaveConflict(f"{path.name} changed while preparing the integration update.")
-    raw = (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode()
+    if raw == expected:
+        return
+    if raw is None:
+        path.unlink()
+        return
+    if len(raw) > 1_048_576:
+        raise UnsupportedInput("Updated integration settings exceed the supported size limit.")
+    path.parent.mkdir(parents=True, exist_ok=True)
     handle, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
         with os.fdopen(handle, "wb") as output:
             output.write(raw)
             output.flush()
             os.fsync(output.fileno())
-        if (path.read_bytes() if path.exists() else None) != expected:
+        if expected is not None:
+            os.chmod(name, stat.S_IMODE(path.stat().st_mode))
+        if _contents(path) != expected:
             raise SaveConflict(f"{path.name} changed before the integration update could be saved.")
         os.replace(name, path)
     finally:
-        if os.path.exists(name):
-            os.unlink(name)
+        Path(name).unlink(missing_ok=True)
 
 
 @contextmanager
 def _locked(state_dir: Path, timeout: float = 5) -> Iterator[None]:
-    """Coordinate installers with bounded waiting; byte checks detect unrelated editors.
-
-    Contention past timeout seconds raises StorageUnavailable before any settings
-    are read or changed. A monotonic deadline is independent of wall-clock changes.
-    """
-    import fcntl
-
+    """Coordinate HandOff installers with a bounded, process-wide file lock."""
     state_dir.mkdir(parents=True, exist_ok=True)
     with (state_dir / "integration.lock").open("a+b") as handle:
         deadline = time.monotonic() + timeout
         while True:
             try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try_lock(handle.fileno())
                 break
             except BlockingIOError:
                 remaining = deadline - time.monotonic()
@@ -113,162 +102,257 @@ def _locked(state_dir: Path, timeout: float = 5) -> Iterator[None]:
         try:
             yield
         finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+            unlock(handle.fileno())
 
 
-def _paths(root: Path, state_dir: Path) -> tuple[Path, Path]:
-    """Locate checkout settings and private ownership metadata without following .claude links."""
-    root = root.resolve()
-    directory = root / ".claude"
-    if directory.is_symlink():
-        raise UnsupportedInput("The .claude settings directory must not be a symlink.")
-    return directory / "settings.local.json", state_dir / "integration-install.json"
+def _manifest_path(state_dir: Path, agent: Agent | None) -> Path:
+    return state_dir / (f"integration-{agent.value}.json" if agent else "integration-install.json")
 
 
-def _groups(settings: dict[str, Any]) -> dict[str, Any]:
-    """Validate relevant hook containers without discarding unrelated settings."""
-    hooks = settings.setdefault("hooks", {})
-    if not isinstance(hooks, dict):
-        raise SaveConflict("Existing Claude hooks must be an object; settings were preserved.")
-    for event in EVENTS:
-        if event in hooks and not isinstance(hooks[event], list):
-            raise SaveConflict(f"Existing {event} hooks must be an array; settings were preserved.")
-    return hooks
+def _checksum(raw: bytes | None) -> str | None:
+    return None if raw is None else digest(raw)
+
+
+def _manifest(path: Path, settings_raw: bytes | None) -> tuple[dict[str, Any], bytes | None]:
+    """Recover either side of an interrupted two-file update without storing user settings."""
+    data, raw = _read_json(path)
+    pending = data.pop("pending", None)
+    if pending is not None:
+        if (
+            not isinstance(pending, dict)
+            or not {"before", "after", "manifest"} <= pending.keys()
+            or not isinstance(pending["manifest"], dict)
+        ):
+            raise SaveConflict(f"Repair the invalid ownership record in {path.name}.")
+        checksum = _checksum(settings_raw)
+        if checksum == pending["after"]:
+            data = pending["manifest"]
+        elif checksum != pending["before"]:
+            raise SaveConflict(f"Settings changed during an interrupted update. Inspect {path}.")
+        restored = _encode(data)
+        _replace(path, restored, raw)
+        raw = restored
+    owned = data.get("owned", [])
+    if not isinstance(owned, list) or any(
+        not isinstance(item, dict)
+        or not isinstance(item.get("event"), str)
+        or not isinstance(item.get("entry"), dict)
+        or not isinstance(item.get("index"), int)
+        or item["index"] < 0
+        or fingerprint(item["entry"]) != item.get("installed_sha256")
+        for item in owned
+    ):
+        raise SaveConflict(f"Repair the invalid hook ownership entries in {path.name}.")
+    return data, raw
 
 
 def _diff(expected: Any, actual: Any) -> str:
-    """Show how a user-modified hook differs from the definition HandOff installed."""
     before = json.dumps(expected, indent=2, sort_keys=True).splitlines(keepends=True)
     after = json.dumps(actual, indent=2, sort_keys=True).splitlines(keepends=True)
     return "".join(difflib.unified_diff(before, after, fromfile="installed", tofile="current"))
 
 
-def install(root: Path, state_dir: Path) -> dict[str, Any]:
-    """Merge advisory hooks; unchanged owned groups may be safely updated.
-
-    The private manifest is written first so a lost settings-write response can
-    be recovered by comparing exact groups on the next invocation.
-    """
-    root, state_dir = Path(root).resolve(), Path(state_dir).resolve()
-    settings_path, manifest_path = _paths(root, state_dir)
-    with _locked(state_dir):
-        settings, settings_raw = _read_json(settings_path)
-        manifest, manifest_raw = _read_json(manifest_path)
-        hooks = _groups(settings)
-        previous = {item["event"]: item for item in manifest.get("owned", [])}
-        # Claude expects a shell command string; quote executable and checkout/state paths.
-        command = shlex.join(
-            [
-                sys.executable,
-                # Resolve the installed adapter independently of project files and PYTHONPATH.
-                "-E",
-                "-P",
-                "-m",
-                "handoff",
-                "--root",
-                str(root),
-                "--state-dir",
-                str(state_dir),
-                "hook",
-            ]
-        )
-        owned: list[dict[str, Any]] = []
-        manual: list[dict[str, Any]] = []
-        added: list[str] = []
-        for event in EVENTS:
-            # Only replace a group whose exact prior definition we own. Preserve
-            # edited/removed groups and report them for manual review instead.
-            entry = {"hooks": [{"type": "command", "command": command, "timeout": 5}]}
-            groups = hooks.setdefault(event, [])
-            old = previous.get(event)
-            if old:
-                original = old["entry"]
-                if original in groups:
-                    index = groups.index(original)
-                    groups[index] = entry
-                elif entry in groups:
-                    index = groups.index(entry)
-                else:
-                    index = old.get("index", 0)
-                    actual = groups[index] if index < len(groups) else None
-                    manual.append(
-                        {
-                            "event": event,
-                            "reason": "Owned hook was edited or removed; preserved.",
-                            "diff": _diff(original, actual),
-                        }
-                    )
-                    owned.append(old)
-                    continue
-            elif entry in groups:
-                # An exact independently installed entry is not ours to remove.
-                continue
-            else:
-                index = len(groups)
-                groups.append(entry)
-                added.append(event)
-            owned.append(
-                {
-                    "event": event,
-                    "index": index,
-                    "entry": entry,
-                    "installed_sha256": _digest(_canonical(entry)),
-                }
-            )
-        next_manifest = {
-            "schema_version": 1,
-            "settings_path": str(settings_path),
-            "installed": not manual,
-            "owned": owned,
-        }
-        # Record intended ownership first; retry can recognize a completed settings
-        # write if the process exits before returning its response.
-        _atomic_json(manifest_path, next_manifest, manifest_raw)
-        _atomic_json(settings_path, settings, settings_raw)
-        return {
-            "installed": not manual,
-            "settings_path": str(settings_path),
-            "added": added,
-            "manual_review": manual,
-        }
-
-
-def uninstall(root: Path, state_dir: Path) -> dict[str, Any]:
-    """Remove unchanged owned groups; leave documents and personal history."""
-    settings_path, manifest_path = _paths(Path(root), Path(state_dir))
-    with _locked(Path(state_dir)):
-        settings, settings_raw = _read_json(settings_path)
-        manifest, manifest_raw = _read_json(manifest_path)
-        hooks = _groups(settings)
-        preserved: list[dict[str, Any]] = []
-        removed: list[str] = []
-        retained: list[dict[str, Any]] = []
-        for item in manifest.get("owned", []):
-            # Uninstallation removes exact owned entries, not everything for an event.
-            event, entry = item["event"], item["entry"]
-            groups = hooks.get(event, [])
-            if entry in groups:
-                groups.remove(entry)
-                removed.append(event)
-                if not groups:
-                    hooks.pop(event, None)
-            else:
-                index = item.get("index", 0)
+def _merge(
+    hooks: dict[str, Any],
+    desired: dict[str, Any],
+    previous: list[dict[str, Any]],
+    existing_events: list[str],
+) -> tuple[list[dict[str, Any]], list[str], list[str], list[dict[str, Any]]]:
+    owned = {item["event"]: item for item in previous}
+    retained, manual, added, removed = [], [], [], []
+    for event in dict.fromkeys([*desired, *owned]):
+        entry = desired.get(event)
+        groups = hooks.get(event, [])
+        if not isinstance(groups, list):
+            raise SaveConflict(f"Existing {event} hooks must be an array.")
+        old = owned.get(event)
+        if old:
+            if old["entry"] not in groups:
+                index = old["index"]
                 actual = groups[index] if index < len(groups) else None
-                preserved.append(
+                if entry is None and actual is None:
+                    # The entry was already removed and no replacement needs review.
+                    continue
+                manual.append(
                     {
                         "event": event,
-                        "reason": "User-modified owned hook preserved.",
-                        "diff": _diff(entry, actual),
+                        "reason": "Owned hook was edited or removed.",
+                        "diff": _diff(old["entry"], actual),
                     }
                 )
-                retained.append(item)
-        if not hooks:
-            settings.pop("hooks", None)
-        if settings_raw is not None:
-            _atomic_json(settings_path, settings, settings_raw)
-        if manifest_raw is not None:
-            _atomic_json(
-                manifest_path, {**manifest, "owned": retained, "installed": False}, manifest_raw
-            )
-        return {"removed": removed, "manual_review": preserved, "history_preserved": True}
+                retained.append(old)
+                continue
+            index = groups.index(old["entry"])
+            if entry is None:
+                groups.pop(index)
+                removed.append(event)
+                if not groups and event not in existing_events:
+                    hooks.pop(event)
+                continue
+            groups[index] = entry
+        elif entry in groups:
+            # An identical hook from another checkout or installer belongs to its author.
+            continue
+        else:
+            index = len(groups)
+            hooks.setdefault(event, []).append(entry)
+            added.append(event)
+        retained.append(
+            {"event": event, "index": index, "entry": entry, "installed_sha256": fingerprint(entry)}
+        )
+    return retained, added, removed, manual
+
+
+def _check_claude_mode(
+    root: Path, state_dir: Path, agent: Agent | None, hooks: dict[str, Any], raw: bytes | None
+) -> None:
+    """The task-based and native Claude modes share the same settings file."""
+    other = None if agent is Agent.claude else Agent.claude
+    alternate, _ = _manifest(_manifest_path(state_dir, other), raw)
+    alternate_start = (
+        legacy_entries(root, state_dir) if other is None else native_entries(other, False)
+    )["SessionStart"]
+    if alternate.get("owned") or (
+        isinstance(hooks.get("SessionStart"), list) and alternate_start in hooks["SessionStart"]
+    ):
+        command = "handoff uninstall" if other is None else "handoff agent uninstall claude"
+        raise SaveConflict(
+            f"Remove the existing Claude hook mode first. Owned hooks can be removed with '{command}'."
+        )
+
+
+def _check_guard_mode(
+    agent: Agent, hooks: dict[str, Any], desired: dict[str, Any], owned: list[dict[str, Any]]
+) -> None:
+    # Shared settings can come from another checkout, without a manifest.
+    # Do not layer a conflicting guard mode onto those independent entries.
+    for mode in (False, True):
+        for event, candidate in native_entries(agent, mode).items():
+            groups = hooks.get(event, [])
+            if (
+                candidate != desired.get(event)
+                and isinstance(groups, list)
+                and candidate in groups
+                and not any(item["entry"] == candidate for item in owned)
+            ):
+                raise SaveConflict(
+                    f"Update or remove the independently installed {event} hook before switching guard mode."
+                )
+
+
+def _save_update(
+    settings_path: Path,
+    raw: bytes | None,
+    new_raw: bytes | None,
+    manifest_path: Path,
+    manifest_raw: bytes | None,
+    next_manifest: dict[str, Any],
+) -> None:
+    """Record ownership together with the settings change, including across crashes."""
+    if new_raw != raw:
+        pending = {"before": _checksum(raw), "after": _checksum(new_raw), "manifest": next_manifest}
+        previous = json.loads(manifest_raw) if manifest_raw is not None else {}
+        prepared = _encode({**previous, "pending": pending})
+        _replace(manifest_path, prepared, manifest_raw)
+        try:
+            _replace(settings_path, new_raw, raw)
+        except (OSError, SaveConflict, UnsupportedInput):
+            # The settings replacement did not commit. Let the next invocation
+            # merge the latest external edit using the previous ownership record.
+            _replace(manifest_path, manifest_raw, prepared)
+            raise
+        manifest_raw = prepared
+    _replace(manifest_path, _encode(next_manifest), manifest_raw)
+
+
+def _change(
+    root: Path,
+    state_dir: Path,
+    agent: Agent | None,
+    desired: dict[str, Any] | None,
+) -> dict[str, Any]:
+    settings_path = safe_path(root, SETTINGS_PATHS[agent or Agent.claude])
+    manifest_path = _manifest_path(state_dir, agent)
+    settings, raw = _read_json(settings_path)
+    manifest, manifest_raw = _manifest(manifest_path, raw)
+    hooks = settings.get("hooks", {})
+    if not isinstance(hooks, dict):
+        raise SaveConflict("Existing hooks must be an object.")
+    if desired is not None and agent in (None, Agent.claude):
+        _check_claude_mode(root, state_dir, agent, hooks, raw)
+    if (
+        agent is Agent.copilot
+        and "version" in settings
+        and (type(settings["version"]) is not int or settings["version"] != 1)
+    ):
+        raise SaveConflict("Copilot hooks require version 1. Existing settings were preserved.")
+
+    if desired is None and not manifest.get("owned"):
+        return {"removed": [], "manual_review": [], "history_preserved": True}
+    # Save only the shape of the containers we modify. This restores preexisting
+    # empty events and avoids leaving generated configuration behind on uninstall.
+    original = manifest.get("original") if manifest.get("owned") else None
+    if original is None:
+        original = {
+            "file": raw is not None,
+            "hooks": "hooks" in settings,
+            "version": "version" in settings,
+            "events": list(hooks) if not manifest.get("owned") else [],
+        }
+    previous_bytes = _encode(settings)
+    if desired is not None and agent is not None:
+        _check_guard_mode(agent, hooks, desired, manifest.get("owned", []))
+    retained, added, removed, manual = _merge(
+        hooks, desired or {}, manifest.get("owned", []), original["events"]
+    )
+    if hooks:
+        settings["hooks"] = hooks
+    elif not original["hooks"]:
+        settings.pop("hooks", None)
+    if agent is Agent.copilot:
+        if hooks and (desired is not None or retained or not original["file"]):
+            settings["version"] = 1
+        elif not original["version"]:
+            settings.pop("version", None)
+
+    updated = _encode(settings)
+    # Avoid rewriting a user's formatting on repeated installs and no-op removals.
+    new_raw = raw if updated == previous_bytes else updated
+    if not settings and not original["file"] and desired is None:
+        new_raw = None
+    next_manifest = {
+        "schema_version": 1,
+        "settings_path": str(settings_path),
+        "original": original,
+        "installed": desired is not None and not manual,
+        "owned": retained,
+    }
+    _save_update(settings_path, raw, new_raw, manifest_path, manifest_raw, next_manifest)
+    if desired is None:
+        return {"removed": removed, "manual_review": manual, "history_preserved": True}
+    return {
+        "installed": not manual,
+        "settings_path": str(settings_path),
+        "added": added,
+        "manual_review": manual,
+    }
+
+
+def install(
+    root: Path,
+    state_dir: Path,
+    *,
+    agent: Agent | None = None,
+    guard: bool = False,
+) -> dict[str, Any]:
+    """Install native agent hooks or the existing task-based Claude integration."""
+    root, state_dir = Path(root).resolve(), Path(state_dir).resolve()
+    entries = native_entries(agent, guard) if agent else legacy_entries(root, state_dir)
+    with _locked(state_dir):
+        return _change(root, state_dir, agent, entries)
+
+
+def uninstall(root: Path, state_dir: Path, *, agent: Agent | None = None) -> dict[str, Any]:
+    """Remove matching, owned hooks; preserve user edits and personal history."""
+    with _locked(state_dir):
+        return _change(Path(root).resolve(), state_dir, agent, None)
