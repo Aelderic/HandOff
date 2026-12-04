@@ -7,6 +7,7 @@ exercise deadlines, rollback and delivery records around JSON response output.
 import io
 import json
 import signal
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -458,3 +459,23 @@ def test_hook_bounds_checkout_and_sqlite_lock_waits_without_an_alarm(
         )
     assert status == 0 and "degraded" in json.loads(output.getvalue())["systemMessage"]
     assert time.monotonic() - start < 1
+
+
+def test_legacy_hook_preserves_unicode_on_a_non_utf8_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class LocalizedApp(ApplicationDouble):
+        def prepare_task(self, **kwargs: Any) -> dict[str, Any]:
+            return {"brief_id": "brief", "text": "固有の識別子"}
+
+    app = LocalizedApp(tmp_path)
+    payload = event(tmp_path, session_id="équipe")
+    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    output = io.BytesIO()
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw), encoding="ascii"))
+    sink = io.TextIOWrapper(output, encoding="ascii")
+    assert run_hook(app, stdout=sink) == 0
+    assert app.session == "équipe"
+    assert (
+        json.loads(output.getvalue())["hookSpecificOutput"]["additionalContext"] == "固有の識別子"
+    )

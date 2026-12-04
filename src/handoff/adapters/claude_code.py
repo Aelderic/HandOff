@@ -14,7 +14,7 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, BinaryIO, TextIO
 
 from handoff.adapters.hook_io import HookDeadline, HookInputError, deadline, read_event
 from handoff.domain.errors import HandOffError
@@ -154,7 +154,7 @@ def handle_event(
 
 def run_hook(
     app: Any = None,
-    stdin: TextIO | None = None,
+    stdin: TextIO | BinaryIO | None = None,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
     deadline_seconds: float = 4.0,
@@ -173,7 +173,7 @@ def run_hook(
     Receipt recording uses the remaining time after the single response is flushed;
     a late receipt stays unconfirmed instead of emitting a second JSON response.
     """
-    stdin, stdout, stderr = stdin or sys.stdin, stdout or sys.stdout, stderr or sys.stderr
+    stdout, stderr = stdout or sys.stdout, stderr or sys.stderr
     expires_at = time.monotonic() + deadline_seconds
     deliveries: list[tuple[str, str]] = []
     try:
@@ -197,7 +197,7 @@ def run_hook(
         }
     # Do not interrupt a response halfway through JSON transport with our alarm.
     # The host still owns its process timeout, including interpreter startup and I/O.
-    stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+    stdout.write(json.dumps(result) + "\n")
     stdout.flush()
     # A broken pipe leaves the prepared artifact intact but delivery unconfirmed.
     if deliveries:

@@ -2,6 +2,7 @@
 
 import json
 import signal
+import sys
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -47,14 +48,16 @@ def deadline(seconds: float) -> Iterator[None]:
             signal.setitimer(signal.ITIMER_REAL, *previous_timer)
 
 
-def read_event(stream: TextIO | BinaryIO) -> dict[str, Any]:
+def read_event(stream: TextIO | BinaryIO | None = None) -> dict[str, Any]:
     """Read one UTF-8 JSON object from a stream, or raise HookInputError.
 
     The byte limit is checked after encoding because a character can occupy
     multiple UTF-8 bytes; accepting a bounded character count alone is insufficient.
     """
+    # Host pipes carry UTF-8 even when the local terminal uses another encoding.
+    source = stream if stream is not None else getattr(sys.stdin, "buffer", sys.stdin)
     try:
-        raw = stream.read(MAX_EVENT_BYTES + 1)
+        raw = source.read(MAX_EVENT_BYTES + 1)
         if isinstance(raw, bytes):
             size = len(raw)
             raw = raw.decode("utf-8")

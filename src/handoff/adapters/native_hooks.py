@@ -130,9 +130,7 @@ def run_native_hook(
     try:
         with deadline(3.0):
             root = root.resolve()
-            # Hosts write UTF-8 even when the Windows terminal uses a legacy code page.
-            source = stdin if stdin is not None else getattr(sys.stdin, "buffer", sys.stdin)
-            event = read_event(source)
+            event = read_event(stdin)
             advice = _guidance(provider, phase, event, root, state_dir, guard)
     except (Exception, HookDeadline):
         # A crash in a Copilot pre-tool command denies the tool. Never surface
