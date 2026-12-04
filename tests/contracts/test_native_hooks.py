@@ -257,7 +257,7 @@ def test_invalid_input_and_unavailable_guidance_fail_open_without_echoing_payloa
         b"[]",
         b"\xff",
         b" " * 1048577,
-        json.dumps(event("copilot", "before", checkout)).encode(),
+        json.dumps(event("copilot", "before", checkout, "decisions/ids.md")).encode(),
     ):
         output = io.StringIO()
         assert (
@@ -296,3 +296,14 @@ def test_compaction_silently_resets_only_the_current_session(
     assert len(lookups) == before
     assert invoke(provider, "after", checkout, other) == {}
     assert invoke(provider, "after", checkout, edit)
+
+
+@pytest.mark.parametrize("provider", ["gemini", "copilot"])
+def test_guard_skips_decision_lookup_before_an_ordinary_code_edit(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    monkeypatch.setattr(
+        native_hooks, "lookup_guidance", lambda *args, **kwargs: pytest.fail("unexpected lookup")
+    )
+    payload = event(provider, "before", checkout, "src/model.py")
+    assert invoke(provider, "before", checkout, payload, guard=True) == {}

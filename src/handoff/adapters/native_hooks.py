@@ -98,6 +98,10 @@ def _guidance(
         path = _edit_path(provider, event, cwd, root)
         if path is None:
             return None
+        if phase == "before" and provider != "claude" and not path.casefold().endswith(".md"):
+            # These two hosts only use pre-edit hooks to review decision sources.
+            # Their post-edit hook supplies scoped guidance for ordinary files.
+            return None
     return session, lookup_guidance(root, path, state_dir=state_dir, provider=provider)
 
 
