@@ -16,7 +16,7 @@ from typing import Any
 
 from handoff.domain.errors import SaveConflict, StorageUnavailable, UnsupportedInput
 from handoff.infrastructure.common import digest, fingerprint, is_link
-from handoff.infrastructure.git import safe_path
+from handoff.infrastructure.git import Checkout, safe_path
 from handoff.infrastructure.hook_definitions import (
     SETTINGS_PATHS,
     Agent,
@@ -127,6 +127,22 @@ def owns_agent_hooks(root: Path, state_dir: Path, agent: Agent) -> bool:
     return bool(manifest.get("owned"))
 
 
+def agent_settings_root(checkout: Checkout, agent: Agent) -> Path:
+    """Codex loads project hooks from the main checkout in standard linked worktrees."""
+    if agent is Agent.codex and (checkout.git_dir / "commondir").is_file():
+        main_record = checkout.git("worktree", "list", "--porcelain", "-z").split(b"\0\0", 1)[0]
+        fields = main_record.split(b"\0")
+        main = Path(os.fsdecode(fields[0].removeprefix(b"worktree "))).resolve()
+        # Codex redirects hooks only when the primary checkout owns the parent
+        # of the common Git directory (usually <main>/.git/worktrees/<id>).
+        common_dir = Path(
+            os.fsdecode(checkout.git("rev-parse", "--git-common-dir").removesuffix(b"\n"))
+        )
+        if b"bare" not in fields and (checkout.root / common_dir).resolve().parent == main:
+            return main
+    return checkout.root
+
+
 def _hook_groups(settings: dict[str, Any]) -> dict[str, Any]:
     hooks = settings.get("hooks", {})
     if not isinstance(hooks, dict):
@@ -171,6 +187,25 @@ def has_agent_hooks(root: Path, agent: Agent) -> bool:
         for event, entry in native_entries(agent, guarded).items()
         for hooks in sources
     )
+
+
+def agent_configuration(checkout: Checkout, agent: Agent) -> dict[str, Any]:
+    """Report project declarations. Only the host can identify approved, running hooks."""
+    status: dict[str, Any] = {"configured": False}
+    try:
+        root = agent_settings_root(checkout, agent)
+        status["settings_path"] = str(root / SETTINGS_PATHS[agent])
+        sources = _hook_sources(root, agent)
+        for guard in (True, False):
+            if all(
+                any(_contains(hooks, event, entry) for hooks in sources)
+                for event, entry in native_entries(agent, guard).items()
+            ):
+                status.update(configured=True, guard=guard)
+                break
+    except (OSError, SaveConflict, UnsupportedInput) as exc:
+        status["configuration_error"] = str(exc)
+    return status
 
 
 def _checksum(raw: bytes | None) -> str | None:

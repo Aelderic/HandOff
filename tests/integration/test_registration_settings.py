@@ -160,3 +160,24 @@ Keep the global protected requirement.
 """
     with pytest.raises(InvalidDecisionSet):
         parse_decision("docs/decisions/positive-scopes.md", candidate.encode())
+
+
+def test_doctor_reports_native_settings_independently_of_host_approval(tmp_path: Path) -> None:
+    from handoff.infrastructure.hook_definitions import SETTINGS_PATHS, Agent
+
+    app = App(repository(tmp_path / "workspace"), state_dir=tmp_path / "state")
+    assert not any(item["configured"] for item in app.doctor()["agents"].values())
+    install(app.root, app.state_dir, agent=Agent.codex, guard=True)
+    bad = app.root / SETTINGS_PATHS[Agent.gemini]
+    bad.parent.mkdir()
+    bad.write_text('{"hooks":{"SessionStart":42}}')
+    statuses = app.doctor()["agents"]
+    assert statuses["codex"] == {
+        "configured": True,
+        "guard": True,
+        "settings_path": str(app.root / SETTINGS_PATHS[Agent.codex]),
+    }
+    assert not statuses["gemini"]["configured"] and statuses["gemini"]["configuration_error"]
+    assert not statuses["claude"]["configured"]
+    uninstall(app.root, app.state_dir, agent=Agent.codex)
+    assert not app.doctor()["agents"]["codex"]["configured"]

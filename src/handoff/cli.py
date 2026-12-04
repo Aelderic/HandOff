@@ -170,7 +170,7 @@ def init(
 
 @cli.command(rich_help_panel="Workspace")
 def doctor(ctx: typer.Context) -> None:
-    """Show checkout health, storage location, and task-based Claude hook configuration."""
+    """Show checkout health, storage location, and configured project hooks."""
     output(app_for(ctx).doctor())
 
 

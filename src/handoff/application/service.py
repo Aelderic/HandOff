@@ -794,6 +794,9 @@ class App:
 
     def doctor(self) -> dict[str, Any]:
         """Report current checkout, policy and local integration configuration."""
+        from handoff.infrastructure.hook_definitions import Agent
+        from handoff.infrastructure.integration import agent_configuration
+
         capture_policy = dict(DEFAULT_POLICY)
         manifest_path = self.state_dir / "integration-install.json"
         integration_status: dict[str, Any] = {
@@ -839,6 +842,7 @@ class App:
             "active_task": self.active_task(),
             "capture_policy": capture_policy,
             "integration": integration_status,
+            "agents": {agent.value: agent_configuration(self.checkout, agent) for agent in Agent},
             "privacy": "No telemetry or model calls. Local captures may contain source; exclusions are inspectable and are not secret detection.",
         }
 
