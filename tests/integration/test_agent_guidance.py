@@ -42,6 +42,13 @@ def test_session_start_tracks_only_effective_global_rules(checkout: Path) -> Non
     assert lookup_guidance(checkout, SOURCE) == Guidance()
 
 
+def test_route_with_literal_brackets_receives_scoped_guidance(checkout: Path) -> None:
+    source = checkout / SOURCE
+    source.write_text(source.read_text().replace("customer_app/importer.py", "app/users/**"))
+    assert SOURCE in lookup_guidance(checkout, "app/users/[id]/page.tsx").context
+    assert lookup_guidance(checkout, "app/groups/[id]/page.tsx") == Guidance()
+
+
 def test_multi_file_edit_returns_each_rule_once_and_previews_all_edited_records(
     checkout: Path,
 ) -> None:
