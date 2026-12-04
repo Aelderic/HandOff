@@ -8,10 +8,13 @@ import hashlib
 import json
 import os
 import stat
+import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 
 def canonical(value: Any) -> str:
@@ -41,9 +44,28 @@ def is_link(path: Path) -> bool:
         info = path.lstat()
     except (FileNotFoundError, NotADirectoryError):
         return False
-    return stat.S_ISLNK(info.st_mode) or bool(
-        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    if sys.platform == "win32":
+        return bool(info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    return stat.S_ISLNK(info.st_mode)
+
+
+@contextmanager
+def open_regular(path: Path) -> Iterator[BinaryIO]:
+    """Open the inspected file and verify its identity before reading its bytes."""
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or is_link(path):
+        raise OSError("Refusing to open a link or non-regular file")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
     )
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+            raise OSError("File identity changed during open")
+        yield stream
 
 
 def atomic_write(path: Path, content: bytes, mode: int = 0o600) -> None:

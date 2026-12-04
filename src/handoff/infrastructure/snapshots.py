@@ -12,7 +12,7 @@ from typing import Any
 
 from handoff.domain.errors import StorageUnavailable, UnsupportedInput, WorkspaceChanged
 from handoff.domain.paths import compile_patterns
-from handoff.infrastructure.common import atomic_write, digest, fingerprint, now
+from handoff.infrastructure.common import atomic_write, digest, fingerprint, now, open_regular
 from handoff.infrastructure.git import Checkout, safe_path
 
 # Omit generated/dependency files and common private inputs. This list is a capture
@@ -128,8 +128,7 @@ def read_regular(root: Path, relative: str, max_bytes: int) -> tuple[bytes, bool
             raise UnsupportedInput(
                 "An input exceeds the file size limit.", {"path": relative, "limit": max_bytes}
             )
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        with os.fdopen(fd, "rb") as stream:
+        with open_regular(path) as stream:
             opened = os.fstat(stream.fileno())
             raw = stream.read(max_bytes + 1)
         if len(raw) > max_bytes or not stat.S_ISREG(opened.st_mode):

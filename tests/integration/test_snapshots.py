@@ -116,6 +116,13 @@ def test_digest_excludes_observation_metadata_but_includes_kind_and_mode(
     second = capture_snapshot(checkout, objects)
     assert first["snapshot_id"] == second["snapshot_id"]
     assert first["metadata"]["captured_at"] != second["metadata"]["captured_at"]
+    if os.name == "nt":
+        # NTFS does not expose a POSIX execute bit. Capture kind still changes identity.
+        assert (
+            capture_snapshot(checkout, objects, kind="brief_inputs")["snapshot_id"]
+            != first["snapshot_id"]
+        )
+        return
     file.chmod(0o755)
     executable = capture_snapshot(checkout, objects)
     assert executable["snapshot_id"] != first["snapshot_id"]
@@ -151,6 +158,7 @@ def test_unborn_detached_and_linked_worktree_registration(
     )
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows filenames cannot include line breaks")
 def test_newline_and_space_filenames_roundtrip(repo: tuple[Checkout, ObjectStore]) -> None:
     checkout, objects = repo
     name = "with space\nand newline.txt"
@@ -258,6 +266,7 @@ def test_corrupt_object_fails(repo: tuple[Checkout, ObjectStore]) -> None:
         objects.get(key)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows filenames use Unicode, not POSIX byte names")
 def test_non_utf8_filename_is_rejected_when_filesystem_supports_it(
     repo: tuple[Checkout, ObjectStore],
 ) -> None:
@@ -284,6 +293,7 @@ def test_non_utf8_filename_is_rejected_when_filesystem_supports_it(
         "nested\nfolder/__pycache__/module.pyc",
     ],
 )
+@pytest.mark.skipif(os.name == "nt", reason="Windows filenames cannot include line breaks")
 def test_capture_exclusions_cannot_be_bypassed_by_newline_filenames(
     repo: tuple[Checkout, ObjectStore], relative: str
 ) -> None:
@@ -294,3 +304,12 @@ def test_capture_exclusions_cannot_be_bypassed_by_newline_filenames(
     git(checkout.root, "add", "--force", relative)
     assert capture_snapshot(checkout, objects)["files"] == []
     assert list(objects.root.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows path rules")
+@pytest.mark.parametrize("name", ["C:outside", "a\\b", "data:stream", "CON", "dir./file", "end "])
+def test_capture_rejects_nonportable_windows_components(tmp_path: Path, name: str) -> None:
+    from handoff.infrastructure.git import safe_path
+
+    with pytest.raises(UnsupportedInput):
+        safe_path(tmp_path, name)

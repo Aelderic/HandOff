@@ -10,8 +10,6 @@ does not keep a database update open while it finishes.
 """
 
 import json
-import os
-import stat
 import uuid
 from pathlib import Path
 from typing import Any
@@ -36,7 +34,7 @@ from handoff.domain.models import (
     validate_relative_path,
 )
 from handoff.domain.selection import build_brief
-from handoff.infrastructure.common import canonical, digest, fingerprint, now
+from handoff.infrastructure.common import canonical, digest, fingerprint, now, open_regular
 from handoff.infrastructure.git import safe_path
 from handoff.infrastructure.snapshots import (
     DEFAULT_POLICY,
@@ -213,10 +211,7 @@ class App:
         path = safe_path(self.state_dir, f"runs/{run_id}/output.log")
         limit = 256 * 1024
         try:
-            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(descriptor, "rb") as stream:
-                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                    return {"available": False, "text": "", "truncated": False}
+            with open_regular(path) as stream:
                 raw = stream.read(limit + 1)
         except (FileNotFoundError, OSError):
             return {"available": False, "text": "", "truncated": False}

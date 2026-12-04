@@ -7,10 +7,10 @@ worktrees can use a file there. NUL-separated output preserves unusual filenames
 import os
 import subprocess
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from handoff.domain.errors import UnsupportedInput
-from handoff.infrastructure.common import fingerprint
+from handoff.infrastructure.common import fingerprint, is_link
 
 
 @dataclass(frozen=True)
@@ -90,8 +90,16 @@ def safe_path(root: Path, relative: str) -> Path:
         raise UnsupportedInput("An input path escapes the registered checkout.", {"path": relative})
     candidate = root
     for part in p.parts:
+        if os.name == "nt" and (
+            any(ord(c) < 32 or c in '<>:"\\|?*' for c in part)
+            or part.endswith((".", " "))
+            or PureWindowsPath(part).is_reserved()
+        ):
+            raise UnsupportedInput(
+                "This input path cannot be represented on Windows.", {"path": relative}
+            )
         candidate = candidate / part
-        if candidate.is_symlink():
+        if is_link(candidate):
             raise UnsupportedInput("Symlinks are unsupported captured inputs.", {"path": relative})
     return candidate
 
