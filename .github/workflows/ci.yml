@@ -23,7 +23,7 @@ jobs:
         include:
           - {name: Linux (core and browser), os: ubuntu-latest, python: '3.12'}
           - {name: macOS (compatibility), os: macos-latest, python: '3.13'}
-          - {name: Windows (compatibility), os: windows-latest, python: '3.13'}
+          - {name: Windows (compatibility), os: windows-latest, python: '3.12'}
     env:
       UV_PYTHON: ${{ matrix.python }}
       PYTHONUTF8: '1'

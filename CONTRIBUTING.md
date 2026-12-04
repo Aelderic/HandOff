@@ -47,8 +47,9 @@ uv run --locked --all-extras --group browser pytest tests/browser
 
 On Linux, Playwright can install system dependencies with
 `playwright install --with-deps chromium`. CI runs the full suite, lint, types and Chromium on Linux with Python 3.12.
-The macOS and Windows jobs use Python 3.13 to exercise native filesystem, process
-and CLI behavior. Each platform installs the wheel in a clean environment.
+macOS exercises Python 3.13. Windows tests the Python 3.12 runtime used by the
+PowerShell install instructions. Both cover native filesystem, process and CLI
+behavior. Each platform installs the wheel in a clean environment.
 
 ## Code and compatibility
 
