@@ -43,7 +43,8 @@ def agent_setup(result: dict[str, Any]) -> str:
     if "settings_path" in result:
         next_step = result.get("next_step", "Start a new agent session in this checkout.")
         return f"Hooks configured in {_inline(result['settings_path'])}.\n{_inline(next_step)}"
-    return f"Removed {len(result['removed'])} owned hook entries."
+    removed = f"Removed {len(result['removed'])} owned hook entries."
+    return f"{removed}\n{_inline(result['next_step'])}" if result.get("next_step") else removed
 
 
 def decisions(records: list[dict[str, Any]]) -> str:

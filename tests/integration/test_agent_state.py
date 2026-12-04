@@ -116,3 +116,47 @@ def test_local_pointer_is_isolated_by_provider_and_linked_worktree(
     configure_agent(project, Agent.copilot, state_dir=None, remove=True)
     assert get_agent_state(checkout, "copilot") is None
     assert get_agent_state(linked, "copilot") == sibling_state
+
+
+def test_codex_linked_worktree_reuses_main_hooks_and_keeps_its_own_policy(
+    project: Path,
+    tmp_path: Path,
+) -> None:
+    from handoff.application.agent_guidance import lookup_guidance
+    from handoff.domain.errors import SaveConflict
+    from handoff.infrastructure.integration import agent_configuration
+
+    main = register(project)
+    main.git("add", "--", SOURCE, ".handoff/config.toml")
+    main.git(
+        "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"
+    )
+    sibling = tmp_path / "second worktree"
+    main.git("worktree", "add", "--detach", str(sibling))
+    source = sibling / SOURCE
+    source.write_text(
+        source.read_text().replace(
+            "Keep customer identifiers", "Linked checkout keeps customer identifiers"
+        )
+    )
+    sibling_state = tmp_path / "sibling state"
+    with pytest.raises(SaveConflict, match="main checkout"):
+        configure_agent(sibling, Agent.codex, state_dir=sibling_state)
+    assert not (sibling / ".codex").exists() and not (project / ".codex").exists()
+    configure_agent(project, Agent.codex, state_dir=tmp_path / "main state")
+    settings = project / SETTINGS_PATHS[Agent.codex]
+    before = settings.read_bytes()
+    result = configure_agent(sibling, Agent.codex, state_dir=sibling_state)
+    assert result["added"] == [] and result["settings_path"] == str(settings)
+    linked = register(sibling)
+    assert get_agent_state(linked, "codex") == sibling_state
+    assert agent_configuration(linked, Agent.codex)["settings_path"] == str(settings)
+    assert "Linked checkout keeps" in lookup_guidance(sibling, SOURCE, provider="codex").context
+    with pytest.raises(SaveConflict, match="--guard"):
+        configure_agent(sibling, Agent.codex, state_dir=None, guard=True)
+    assert configure_agent(sibling, Agent.codex, state_dir=None, remove=True)["removed"] == []
+    assert not (sibling / ".codex").exists() and settings.read_bytes() == before
+    assert get_agent_state(linked, "codex") == sibling_state
+    configure_agent(project, Agent.codex, state_dir=None, remove=True)
+    configure_agent(sibling, Agent.codex, state_dir=None, remove=True)
+    assert get_agent_state(linked, "codex") is None
