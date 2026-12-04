@@ -82,7 +82,6 @@ function showView(focus = true) {
     if (active) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
-  $("#breadcrumb-current").textContent = viewNames[view];
   document.title = `${viewNames[view]} · HandOff`;
   if (focus) {
     for (const dialog of document.querySelectorAll("dialog[open]")) {
@@ -187,10 +186,12 @@ function decisionRow(title, description, path, state, open) {
 
 function renderDecisions() {
   const query = $("#decision-search").value.trim().toLowerCase();
-  const items = library.filter((record) =>
-    [record.title, record.id, record.path, record.raw_text, ...record.applies_to]
-      .some((text) => text?.toLowerCase().includes(query)),
-  );
+  const state = $("#decision-filter").value;
+  const items = library.filter((record) => {
+    if (state && record.effective_state !== state) return false;
+    return [record.title, record.id, record.path, record.raw_text, ...record.applies_to]
+      .some((text) => text?.toLowerCase().includes(query));
+  });
   const target = $("#decisions-list");
   target.replaceChildren();
   for (const record of items) {
@@ -206,9 +207,9 @@ function renderDecisions() {
     target.append(row);
   }
   if (!items.length) {
-    const title = query ? "No matching decisions" : "No shared decisions yet";
-    const help = query
-      ? "Try a different title, rule, or file path."
+    const title = query || state ? "No matching decisions" : "No shared decisions yet";
+    const help = query || state
+      ? "Change the status filter or search for another title, rule, or path."
       : "Import a proposal to draft your first decision, or pull one from a teammate.";
     target.append(empty(title, help));
   }
@@ -216,7 +217,7 @@ function renderDecisions() {
   const accepted = library.filter(
     (record) => record.effective_state === "accepted",
   );
-  $("#library-count").textContent = library.length;
+  $("#library-count").textContent = items.length;
   $("#accepted-count").textContent = accepted.length;
   $("#global-count").textContent = accepted.filter((record) =>
     record.applies_to.includes("**"),
@@ -244,46 +245,51 @@ function renderDecisions() {
     proposals.append(row);
   }
 }
-/** Open the complete application-supplied decision record for inspection. */
 function showDecision(record) {
-  const detail = $("#decision-detail");
-  detail.replaceChildren();
   const heading = node("div", "detail-heading");
   heading.append(node("h2", "", record.title), badge(record.effective_state));
-  detail.append(
-    heading,
-    node("p", "", record.applies_to.join(" · ") || "No declared scope"),
-  );
-  const section = node("div", "detail-section");
-  section.append(
-    node("h3", "", "Protected decision wording"),
+
+  const rule = node("section", "detail-section");
+  rule.append(
+    node("h3", "", "Decision"),
     node("div", "detail-protected", record.protected_text),
   );
-  detail.append(section);
-  if (record.checks.length)
-    detail.append(
-      node("div", "source-label", `Linked checks: ${record.checks.join(", ")}`),
-    );
-  detail.append(
-    node(
-      "div",
-      "source-label",
-      `Source: ${record.path}\nSHA-256: ${record.document_sha256}`,
-    ),
-  );
-  const raw = record.raw_text;
-  if (raw) {
-    const complete = node("details", "receipt-toggle");
-    complete.append(
-      node("summary", "", "Complete source document"),
-      node("pre", "", raw),
-    );
-    detail.append(complete);
+
+  const metadata = node("dl", "decision-metadata");
+  for (const [label, values] of [
+    ["Applies to", record.applies_to],
+    ["Linked checks", record.checks],
+  ]) {
+    if (!values.length) continue;
+    const field = node("div");
+    field.append(node("dt", "", label));
+    for (const value of values) {
+      const entry = node("dd");
+      entry.append(node("code", "", value));
+      field.append(entry);
+    }
+    metadata.append(field);
   }
+
+  const source = node("details", "receipt-toggle");
+  source.append(
+    node("summary", "", "Source and version"),
+    node("p", "source-label", record.path),
+    node("p", "source-label", `SHA-256: ${record.document_sha256}`),
+  );
+  if (record.raw_text) source.append(node("pre", "", record.raw_text));
+
+  $("#decision-detail").replaceChildren(heading, rule, metadata, source);
   $("#decision-dialog").showModal();
 }
 /** Rebuild task controls from activeTask/currentBriefs, or show the start form. */
 function renderTask() {
+  $("#context-task-title").textContent = activeTask?.description || "No task in progress";
+  const scope = activeTask?.paths.length;
+  $("#context-task-summary").textContent = activeTask
+    ? (scope ? `${scope} ${scope === 1 ? "path" : "paths"} in scope` : "Open file scope")
+    : "Bring these decisions into a brief for your next change.";
+  $("#context-task-action").textContent = activeTask ? "Open task" : "Start a task";
   $("#start-task-card").hidden = Boolean(activeTask);
   $("#active-task-card").hidden = !activeTask;
   $("#task-dot").classList.toggle("on", Boolean(activeTask));
@@ -452,69 +458,107 @@ function renderBrief(brief) {
   card.append(details);
   $("#brief-area").replaceChildren(card);
 }
-/** Display recorded paths/findings without recalculating policy or check validity. */
+// These labels explain recorded findings. Coverage and verification stay on the server.
+const reviewGroups = {
+  missing_initial_guidance: [
+    "Missing initial guidance",
+    "These decisions applied at task start and were absent from the initial guidance.",
+  ],
+  current_guidance_missing: [
+    "Missing from current briefs",
+    "These decisions apply to changed files and are missing from briefs for this task context.",
+  ],
+  policy_changed: ["Policy changes"],
+  delivery_unconfirmed: [
+    "Unconfirmed delivery",
+    "HandOff has no agent receipt for these briefs. They may have been shared manually.",
+  ],
+  verification_unavailable: ["Checks without a current pass"],
+  check_failed: ["Failed check runs"],
+};
+
+const policyChanges = {
+  document_added: "Decision added",
+  document_removed: "Decision removed",
+  document_changed: "Decision edited or moved",
+  capture_policy_changed: "Capture policy changed",
+  configuration_changed: "Project configuration changed",
+  branch_changed_at_explicit_close: "Task closed on a different branch",
+};
+
+function renderFinding(finding, decisions, briefs) {
+  const row = node("li", "finding-row");
+  const decision = decisions.get(finding.document_sha256);
+  // A historical finding can point to an older version of a decision with the same ID.
+  if (decision && decision.id === finding.decision_id) {
+    const read = node("button", "finding-decision", decision.title);
+    read.type = "button";
+    read.addEventListener("click", () => showDecision(decision));
+    row.append(read);
+  } else {
+    const title =
+      policyChanges[finding.change] ||
+      finding.decision_id ||
+      finding.check_id ||
+      briefs.get(finding.brief_id) ||
+      finding.brief_id ||
+      finding.message ||
+      finding.change ||
+      "Recorded finding";
+    row.append(node("strong", "", title));
+  }
+  const path = finding.path || finding.source;
+  if (path) row.append(node("code", "finding-path", path));
+  if (finding.reason) row.append(node("p", "", finding.reason));
+  if (finding.state) row.append(badge(finding.state));
+  if (finding.freshness) row.append(badge(finding.freshness));
+  return row;
+}
+
 function renderReview(review) {
-  // Findings and freshness describe this response's capture, not subsequent edits.
   const target = $("#review-area");
   target.replaceChildren();
-  const paths = review.changed_paths;
-  const card = node("article", "surface");
-  card.append(node("h2", "", `Changed paths · ${paths.length}`));
-  const list = node("ul", "path-list");
-  paths.forEach((path) => {
-    const line = node("li");
-    line.append(node("code", "", path));
-    list.append(line);
-  });
-  card.append(
-    paths.length
-      ? list
-      : node(
-          "p",
-          "",
-          "No declared input changes were observed since task start.",
-        ),
+  const decisions = new Map(
+    workspace.decisions.map((record) => [record.document_sha256, record]),
   );
-  target.append(card);
-  const labels = {
-    missing_initial_guidance: "Missing initial guidance",
-    current_guidance_missing: "Current guidance missing",
-    policy_changed: "Policy changed",
-    delivery_unconfirmed: "Delivery unconfirmed",
-    verification_unavailable: "Verification unavailable",
-    check_failed: "Check failed",
-  };
-  for (const [key, findings] of Object.entries(review.findings)) {
-    if (findings.length)
-      renderFindings(target, labels[key] || key.replaceAll("_", " "), findings);
+  const briefs = new Map(
+    workspace.briefs.map((brief) => [brief.brief_id, `Brief ${brief.receipt.sequence}`]),
+  );
+  for (const [category, findings] of Object.entries(review.findings)) {
+    if (!findings.length) continue;
+    const [title, description] = reviewGroups[category] || [category.replaceAll("_", " ")];
+    const group = node("section", "finding-group");
+    group.append(node("h2", "", `${title} · ${findings.length}`));
+    if (description) group.append(node("p", "", description));
+    const list = node("ul", "path-list");
+    for (const finding of findings) list.append(renderFinding(finding, decisions, briefs));
+    group.append(list);
+    target.append(group);
   }
-  const details = node("details", "surface diagnostics");
-  details.append(
-    node("summary", "", "Inspect full review and recorded inputs"),
-    node("pre", "", JSON.stringify(review, null, 2)),
+
+  const paths = review.changed_paths;
+  if (!target.childElementCount) {
+    const status = paths.length
+      ? "No findings for the observed changes."
+      : "No captured files have changed since this task started.";
+    target.append(empty("No review findings", status));
+  }
+  if (paths.length) {
+    const changed = node("details", "surface diagnostics");
+    changed.dataset.evidenceKey = `paths:${review.task_id}`;
+    changed.append(node("summary", "", `Changed files · ${paths.length}`));
+    const list = node("ul", "path-list");
+    for (const path of paths) {
+      const item = node("li");
+      item.append(node("code", "", path));
+      list.append(item);
+    }
+    changed.append(list);
+    target.append(changed);
+  }
+  target.append(
+    detail("Full review record", JSON.stringify(review, null, 2), `record:${review.task_id}`),
   );
-  target.append(details);
-}
-/** Append a named group of finding records, including their inspectable details. */
-function renderFindings(target, title, findings) {
-  if (!findings.length) return;
-  const group = node("section", "finding-group");
-  group.append(node("h2", "", `${title} · ${findings.length}`));
-  findings.forEach((finding) => {
-    const row = node("div", "finding-row"),
-      body = node("div");
-    body.append(
-      node(
-        "strong",
-        "",
-        finding.message || finding.decision_id || finding.path || title,
-      ),
-    );
-    body.append(node("pre", "", JSON.stringify(finding, null, 2)));
-    row.append(node("span", "finding-symbol", "◇"), body);
-    group.append(row);
-  });
-  target.append(group);
 }
 /** Ignore observation timestamps when deciding whether visible content changed. */
 function signature(value) {
@@ -745,7 +789,14 @@ function renderWorkspace(data) {
   });
   updateView("history", [data.tasks, data.selected_task, data.briefs, data.check_runs, data.review, $("#run-status-filter").value],
     [$("#history-task-detail"), $("#run-list"), $("#history-briefs")], renderHistory);
-  updateView("review", [data.selected_task, data.review, data.check_runs], [$("#review-area"), $("#check-result")], renderLiveReview);
+  // Closed reviews stay fixed, but their links open decisions in the current checkout.
+  const decisionVersions = data.decisions.map((record) => [record.path, record.document_sha256]);
+  updateView(
+    "review",
+    [data.selected_task, data.review, data.check_runs, decisionVersions],
+    [$("#review-area"), $("#check-result")],
+    renderLiveReview,
+  );
   if (!$("#auth-panel").hidden) {
     $("#auth-panel").hidden = true;
     showView(false);
@@ -831,6 +882,7 @@ document
     button.addEventListener("click", () => button.closest("dialog").close()),
   );
 $("#decision-search").addEventListener("input", renderDecisions);
+$("#decision-filter").addEventListener("change", renderDecisions);
 $("#refresh-workspace").addEventListener("click", (event) =>
   pending(event.currentTarget, loadWorkspace, false),
 );

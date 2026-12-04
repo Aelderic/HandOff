@@ -11,7 +11,7 @@ check approvals, and captured files stay in each developer's checkout-specific
 local storage. Any agent that accepts text can use a brief. Claude Code also has
 an optional hook integration. HandOff runs locally without a model or an API key.
 
-![HandOff’s decision library showing three shared rules and their file scopes](docs/images/handoff.jpg)
+![HandOff’s decision library with search, a status filter, and the active task alongside three shared rules](docs/images/handoff.jpg)
 
 ## Install
 

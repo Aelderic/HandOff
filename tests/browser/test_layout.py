@@ -266,3 +266,147 @@ def test_proposal_template_preserves_unsaved_markdown(browser: Any, app: App) ->
             playwright.expect(use_template).to_be_enabled()
         finally:
             page.close()
+
+
+def test_decision_puts_the_rule_before_source_metadata(browser: Any, app: App) -> None:
+    decision_path = app.root / "docs/decisions/customer-identifiers.md"
+    decision_path.write_text(
+        decision_path.read_text().replace(
+            "Keep customer identifiers as strings.", "Preserve the literal <b>customer ID</b>."
+        )
+    )
+    record = app.decisions()[0]
+    with serve(app) as url:
+        page = browser.new_page()
+        try:
+            page.goto(url)
+            page.get_by_role("button", name="Preserve customer identifiers", exact=False).click()
+            dialog = page.get_by_role("dialog")
+            rule = dialog.locator(".detail-protected")
+            assert rule.text_content() == record["protected_text"]
+            assert rule.locator("b").count() == 0
+            playwright.expect(
+                dialog.get_by_text("preserve-leading-zeros", exact=True)
+            ).to_be_visible()
+            raw = dialog.locator("details pre")
+            playwright.expect(raw).to_be_hidden()
+            dialog.get_by_text("Source and version", exact=True).click()
+            assert raw.text_content() == decision_path.read_text()
+            playwright.expect(
+                dialog.get_by_text(f"SHA-256: {record['document_sha256']}")
+            ).to_be_visible()
+        finally:
+            page.close()
+
+
+def test_review_links_only_matching_decision_versions(browser: Any, app: App) -> None:
+    app.start_task("Add a report", ["customer_app/reports.py"])
+    with serve(app) as url:
+        page = browser.new_page()
+        try:
+            page.goto(url)
+            page.locator("#auto-refresh").uncheck()
+            page.locator('[data-tab="review"]').click()
+            review = page.locator("#review-area")
+            playwright.expect(review.get_by_text("No review findings")).to_be_visible()
+
+            app.prepare_task()
+            importer = app.root / "customer_app/importer.py"
+            importer.write_text(importer.read_text() + "\n# Update the importer.\n")
+            page.locator("#refresh-workspace").click()
+            initial = review.locator("section").filter(
+                has=page.get_by_role("heading", name="Missing initial guidance")
+            )
+            initial.get_by_role("button", name="Preserve customer identifiers").click()
+            playwright.expect(page.get_by_role("dialog")).to_be_visible()
+            page.keyboard.press("Escape")
+            raw = review.locator("details").filter(has_text="Full review record").locator("pre")
+            playwright.expect(raw).to_be_hidden()
+            review.get_by_text("Changed files · 1", exact=True).click()
+            playwright.expect(review.locator("details li code")).to_have_text(
+                "customer_app/importer.py"
+            )
+
+            source = app.root / "docs/decisions/customer-identifiers.md"
+            source.write_text(
+                source.read_text().replace("# Preserve customer identifiers", "# Keep customer IDs")
+            )
+            page.locator("#refresh-workspace").click()
+            current = review.locator("section").filter(
+                has=page.get_by_role("heading", name="Missing from current briefs")
+            )
+            playwright.expect(
+                current.get_by_role("button", name="Keep customer IDs")
+            ).to_be_visible()
+            playwright.expect(initial.get_by_role("button")).to_have_count(0)
+            playwright.expect(
+                initial.get_by_text("customer-identifiers", exact=True)
+            ).to_be_visible()
+            review.get_by_text("Full review record", exact=True).click()
+            playwright.expect(raw).to_contain_text("document_sha256")
+
+            app.close_task()
+            refresh = page.locator("#refresh-workspace")
+            refresh.click()
+            playwright.expect(page.locator("#review-observation")).to_contain_text(
+                "Saved final review"
+            )
+            saved = raw.text_content()
+
+            renamed = source.with_name("identifiers.md")
+            source.rename(renamed)
+            refresh.click()
+            playwright.expect(refresh).to_be_enabled()
+            current.get_by_role("button", name="Keep customer IDs").click()
+            dialog = page.get_by_role("dialog")
+            dialog.get_by_text("Source and version", exact=True).click()
+            playwright.expect(
+                dialog.get_by_text("docs/decisions/identifiers.md", exact=True)
+            ).to_be_visible()
+            page.keyboard.press("Escape")
+
+            renamed.write_text("Invalid decision document")
+            refresh.click()
+            playwright.expect(page.locator("#live-workspace-error")).to_be_visible()
+            playwright.expect(current.get_by_role("button")).to_have_count(0)
+            assert raw.text_content() == saved
+        finally:
+            page.close()
+
+
+def test_library_filters_and_links_to_the_current_task(browser: Any, app: App) -> None:
+    decisions = app.root / "docs/decisions"
+    proposed = (decisions / "customer-identifiers.md").read_text()
+    (decisions / "review-labels.md").write_text(
+        proposed.replace("id: customer-identifiers", "id: review-labels")
+        .replace("status: accepted", "status: proposed")
+        .replace("# Preserve customer identifiers", "# Review labels")
+    )
+    with serve(app) as url:
+        page = browser.new_page()
+        try:
+            page.goto(url)
+            cards = page.locator("#decisions-list .decision-card")
+            playwright.expect(cards).to_have_count(2)
+            page.locator("#decision-filter").select_option("proposed")
+            playwright.expect(cards).to_have_count(1)
+            playwright.expect(cards).to_contain_text("Review labels")
+            page.locator("#decision-search").fill("customer-identifiers")
+            playwright.expect(page.get_by_text("No matching decisions")).to_be_visible()
+            playwright.expect(page.locator("#library-count")).to_have_text("0")
+            playwright.expect(page.locator("#accepted-count")).to_have_text("1")
+            page.locator("#decision-filter").select_option("accepted")
+            playwright.expect(cards).to_contain_text("Preserve customer identifiers")
+
+            page.get_by_role("button", name="Start a task", exact=True).click()
+            playwright.expect(page.locator("#start-task-form")).to_be_visible()
+            page.locator("#task-description").fill("Update imports")
+            page.locator("#task-paths").fill("customer_app/importer.py")
+            page.locator("#start-task-form button").click()
+            page.locator('[data-tab="decisions"]').click()
+            playwright.expect(page.locator("#context-task-title")).to_have_text("Update imports")
+            playwright.expect(page.locator("#context-task-summary")).to_have_text("1 path in scope")
+            page.get_by_role("button", name="Open task", exact=True).click()
+            playwright.expect(page.locator("#active-task-card")).to_be_visible()
+        finally:
+            page.close()

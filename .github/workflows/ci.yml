@@ -1,10 +1,20 @@
 name: checks
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   verify:
+    name: verify (${{ matrix.os }}, ${{ matrix.python }})
     timeout-minutes: 20
     env:
       UV_PYTHON: ${{ matrix.python }}
@@ -15,35 +25,43 @@ jobs:
         python: ['3.12', '3.13']
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.9.9'
       - run: uv sync --locked --all-extras
-      - run: uv run --locked --all-extras ruff check .
-      - run: uv run --locked --all-extras ruff format --check .
-      - run: uv run --locked --all-extras mypy src
-      - run: uv run --locked --all-extras lint-imports
-      - run: uv run --locked --all-extras pytest
+      - name: Check lint, formatting and import boundaries
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+        run: |
+          uv run --no-sync ruff check .
+          uv run --no-sync ruff format --check .
+          uv run --no-sync lint-imports
+      - run: uv run --no-sync mypy src
+      - run: uv run --no-sync pytest --ignore=tests/browser
       - run: uv build
-      - run: uv run --locked --all-extras python scripts/smoke_wheel.py dist/*.whl --gui
+      - run: uv run --no-sync python scripts/smoke_wheel.py dist/*.whl --gui
 
   browser:
+    name: browser
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       UV_PYTHON: '3.12'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.9.9'
       - run: uv sync --locked --all-extras --group browser
-      - run: uv run --locked --all-extras --group browser playwright install --with-deps chromium
-      - run: uv run --locked --all-extras --group browser pytest tests/browser
+      - run: uv run --no-sync playwright install --with-deps chromium
+      - run: uv run --no-sync pytest tests/browser

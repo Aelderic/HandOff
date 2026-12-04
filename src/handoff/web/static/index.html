@@ -11,198 +11,227 @@
   </head>
   <body>
     <a href="#main" class="skip-link">Skip to workspace</a>
-    <aside class="sidebar">
-      <button class="brand" id="home-button" type="button" aria-label="HandOff home">
-        <span class="brand-mark" aria-hidden="true"></span>HandOff
-      </button>
-      <nav aria-label="Workspace">
-        <button class="nav-item active" data-tab="decisions" aria-current="page" aria-controls="panel-decisions">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6a4 4 0 0 1 3 1.5A4 4 0 0 1 16 4h4v14h-4a4 4 0 0 0-3 1.5A4 4 0 0 0 10 18H4zM13 6v13"/></svg>
-          Decisions
-        </button>
-        <button class="nav-item" data-tab="task" aria-controls="panel-task">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="16" rx="3"/><path d="m7.5 12 3 3 6-6"/></svg>
-          Task<span id="task-dot" class="task-dot" aria-hidden="true"></span>
-        </button>
-        <button class="nav-item" data-tab="review" aria-controls="panel-review">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h15m-4-4 4 4-4 4M21 16H6m4 4-4-4 4-4"/></svg>
-          Review
-        </button>
-        <button class="nav-item" data-tab="history" aria-controls="panel-history">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 1 1 1 6M3 6v5h5m4-4v5l3 2"/></svg>
-          History
-        </button>
-        <button class="nav-item settings-item" data-tab="settings" aria-controls="panel-settings">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h4m5 0h9M3 16h10m5 0h3"/><circle cx="9.5" cy="8" r="2.5"/><circle cx="15.5" cy="16" r="2.5"/></svg>
-          Settings
-        </button>
-      </nav>
-      <div class="sidebar-status">
-        <div id="connection" class="connection"><span class="small-dot"></span>Connecting</div>
-        <span id="sync-status" class="sync-status">Waiting for workspace</span>
-      </div>
-    </aside>
-
-    <div class="main-shell">
-      <header class="topbar">
-        <div class="location">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-          <span id="project-name">Workspace</span>
-          <span class="breadcrumb-divider" aria-hidden="true">/</span>
-          <span id="breadcrumb-current">Decisions</span>
-        </div>
-        <div class="sync-controls">
-          <label class="auto-refresh-label">
-            <input id="auto-refresh" type="checkbox" checked /> Live updates
-          </label>
-          <button id="refresh-workspace" class="icon-button" type="button" aria-label="Refresh workspace" title="Refresh workspace">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 9a8 8 0 1 0 .2 6M20 4v5h-5"/></svg>
+    <header class="app-header">
+      <div class="masthead">
+        <div class="masthead-inner">
+          <button class="brand" id="home-button" type="button" aria-label="HandOff home">
+            <span class="brand-mark" aria-hidden="true"></span>HandOff
           </button>
-        </div>
-      </header>
-
-      <main id="main" tabindex="-1">
-        <div id="notice" class="notice" role="status" hidden></div>
-        <div id="live-workspace-error" class="notice error" role="alert" hidden></div>
-        <section id="auth-panel" class="surface auth-panel" hidden>
-          <h1>Connect to HandOff</h1>
-          <p>Open the link printed by <code>handoff ui</code>, or enter the credential from that link.</p>
-          <form id="auth-form">
-            <label for="session-token">Session credential</label>
-            <div class="inline">
-              <input id="session-token" type="password" autocomplete="off" required />
-              <button class="button primary">Connect</button>
-            </div>
-          </form>
-        </section>
-
-        <section id="panel-decisions" class="panel">
-          <div class="page-heading">
-            <div>
-              <h1>Decision library</h1>
-              <p>Project rules your team shares through Git.</p>
-            </div>
-            <button id="new-proposal" class="button primary">
-              <span aria-hidden="true">+</span> Import proposal
+          <div class="project-location" aria-label="Current project">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+            <span id="project-name">Workspace</span>
+          </div>
+          <div class="sync-controls">
+            <label class="auto-refresh-label">
+              <input id="auto-refresh" type="checkbox" checked /> Live updates
+            </label>
+            <button id="refresh-workspace" class="icon-button" type="button" aria-label="Refresh workspace" title="Refresh workspace">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 9a8 8 0 1 0 .2 6M20 4v5h-5"/></svg>
             </button>
           </div>
-          <dl class="metric-grid">
-            <div><dt>Accepted decisions</dt><dd id="accepted-count">0</dd></div>
-            <div><dt>Project-wide rules</dt><dd id="global-count">0</dd></div>
-            <div><dt>Linked checks</dt><dd id="check-count">0</dd></div>
-          </dl>
-          <div class="section-toolbar">
-            <h2>All decisions <span id="library-count" class="count">0</span></h2>
-            <label class="search">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg>
-              <input id="decision-search" type="search" placeholder="Search decisions…" aria-label="Search decisions" />
-            </label>
+        </div>
+      </div>
+      <div class="navigation-bar">
+        <nav aria-label="Workspace">
+          <button class="nav-item active" data-tab="decisions" aria-current="page" aria-controls="panel-decisions">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6a4 4 0 0 1 3 1.5A4 4 0 0 1 16 4h4v14h-4a4 4 0 0 0-3 1.5A4 4 0 0 0 10 18H4zM13 6v13"/></svg>
+            Decisions
+          </button>
+          <button class="nav-item" data-tab="task" aria-controls="panel-task">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="16" rx="3"/><path d="m7.5 12 3 3 6-6"/></svg>
+            Task<span id="task-dot" class="task-dot" aria-hidden="true"></span>
+          </button>
+          <button class="nav-item" data-tab="review" aria-controls="panel-review">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h15m-4-4 4 4-4 4M21 16H6m4 4-4-4 4-4"/></svg>
+            Review
+          </button>
+          <button class="nav-item" data-tab="history" aria-controls="panel-history">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 1 1 1 6M3 6v5h5m4-4v5l3 2"/></svg>
+            History
+          </button>
+          <button class="nav-item settings-item" data-tab="settings" aria-controls="panel-settings">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h4m5 0h9M3 16h10m5 0h3"/><circle cx="9.5" cy="8" r="2.5"/><circle cx="15.5" cy="16" r="2.5"/></svg>
+            Settings
+          </button>
+        </nav>
+        <div class="connection-state">
+          <div id="connection" class="connection"><span class="small-dot"></span>Connecting</div>
+          <span id="sync-status" class="sync-status">Waiting for workspace</span>
+        </div>
+      </div>
+    </header>
+    <main id="main" tabindex="-1">
+      <div id="notice" class="notice" role="status" hidden></div>
+      <div id="live-workspace-error" class="notice error" role="alert" hidden></div>
+      <section id="auth-panel" class="surface auth-panel" hidden>
+        <h1>Connect to HandOff</h1>
+        <p>Open the link printed by <code>handoff ui</code>, or enter the credential from that link.</p>
+        <form id="auth-form">
+          <label for="session-token">Session credential</label>
+          <div class="inline">
+            <input id="session-token" type="password" autocomplete="off" required />
+            <button class="button primary">Connect</button>
           </div>
-          <div id="decisions-list" class="decision-grid"></div>
-          <section id="local-proposals" hidden>
-            <div class="section-toolbar">
-              <h2>Local proposals <span id="proposal-count" class="count">0</span></h2>
-              <span class="label-note">Private until published</span>
+        </form>
+      </section>
+
+      <section id="panel-decisions" class="panel">
+        <div class="page-heading">
+          <div>
+            <h1>Decision library</h1>
+            <p>Project rules your team shares through Git.</p>
+          </div>
+          <button id="new-proposal" class="button primary">
+            <span aria-hidden="true">+</span> Import proposal
+          </button>
+        </div>
+        <div class="library-layout">
+          <div class="library-collection">
+            <div class="library-tools">
+              <label class="search">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg>
+                <input id="decision-search" type="search" placeholder="Search decisions…" aria-label="Search shared decisions" />
+              </label>
+              <select id="decision-filter" aria-label="Filter shared decisions by status">
+                <option value="">All statuses</option>
+                <option value="accepted">Accepted</option>
+                <option value="proposed">Proposed</option>
+                <option value="deprecated">Deprecated</option>
+                <option value="superseded">Superseded</option>
+              </select>
             </div>
-            <div id="proposals-list" class="decision-grid"></div>
-          </section>
-        </section>
-
-        <section id="panel-task" class="panel" hidden>
-          <div class="page-heading">
-            <div><h1>Current task</h1><p>Prepare guidance for the change you’re working on.</p></div>
-          </div>
-          <div id="start-task-card" class="surface">
-            <h2>Start a task</h2>
-            <form id="start-task-form">
-              <label for="task-description">What are you working on?</label>
-              <textarea id="task-description" rows="2" placeholder="Add a customer count to monthly reports" required maxlength="16000"></textarea>
-              <label for="task-paths">Files you plan to change <span class="label-note">Optional</span></label>
-              <textarea id="task-paths" rows="2" class="mono" placeholder="customer_app/reports.py" aria-describedby="scope-help"></textarea>
-              <p class="field-help" id="scope-help">Enter one project-relative path per line. Leave blank if the scope is still open.</p>
-              <button class="button primary">Start task</button>
-            </form>
-          </div>
-          <div id="active-task-card" hidden></div>
-          <div id="task-run-summary"></div>
-          <div id="brief-area"></div>
-        </section>
-
-        <section id="panel-review" class="panel" hidden>
-          <div class="page-heading">
-            <div><h1>Change review</h1><p>Compare file changes with the task’s starting point and brief.</p></div>
-            <button id="refresh-review" class="button primary" hidden>Save review</button>
-          </div>
-          <div class="review-intro empty-state">
-            <h2>No review yet</h2>
-            <p>Start a task to track which files change and which decisions apply.</p>
-            <button type="button" class="button secondary" data-go="task">Go to current task</button>
-          </div>
-          <p id="live-review-status" class="observation-note">Live updates show current changes. Save a review to keep that observation.</p>
-          <p id="review-observation" class="observation-note"></p>
-          <div id="review-area"></div>
-          <section id="check-controls" class="surface" hidden>
-            <h2>Verify a change</h2>
-            <form id="check-form">
-              <label for="check-id">Configured check</label>
-              <div class="inline">
-                <select id="check-id" required aria-describedby="check-help"></select>
-                <button class="button primary">Run trusted check</button>
+            <section aria-labelledby="shared-decisions-heading">
+              <div class="section-toolbar">
+                <h2 id="shared-decisions-heading">Shared decisions <span id="library-count" class="count">0</span></h2>
               </div>
-            </form>
-            <p class="field-help" id="check-help">A check executes project code against captured files. Approve its recipe first with <code>handoff check trust &lt;check-id&gt;</code>.</p>
-          </section>
-          <div id="check-result"></div>
-        </section>
+              <div id="decisions-list" class="decision-grid"></div>
+            </section>
+            <section id="local-proposals" hidden>
+              <div class="section-toolbar">
+                <h2>Local proposals <span id="proposal-count" class="count">0</span></h2>
+                <span class="label-note">Private until published</span>
+              </div>
+              <div id="proposals-list" class="decision-grid"></div>
+            </section>
+          </div>
+          <aside class="library-context" aria-label="Checkout context">
+            <section class="task-context">
+              <div class="context-heading">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7.5 12 3 3 6-6"/></svg>
+                <h2>Current task</h2>
+              </div>
+              <p id="context-task-title" class="context-title">No task in progress</p>
+              <p id="context-task-summary">Bring these decisions into a brief for your next change.</p>
+              <button class="context-action" data-go="task" type="button">
+                <span id="context-task-action">Start a task</span><span aria-hidden="true">→</span>
+              </button>
+            </section>
+            <section class="library-overview">
+              <h2>Library overview</h2>
+              <dl>
+                <div><dt>Accepted decisions</dt><dd id="accepted-count">0</dd></div>
+                <div><dt>Project-wide rules</dt><dd id="global-count">0</dd></div>
+                <div><dt>Linked checks</dt><dd id="check-count">0</dd></div>
+              </dl>
+            </section>
+          </aside>
+        </div>
+      </section>
 
-        <section id="panel-history" class="panel" hidden>
-          <div class="page-heading">
-            <div><h1>Task history</h1><p>Revisit briefs, saved reviews, and check results from this checkout.</p></div>
-          </div>
-          <div id="history-empty" class="empty-state" hidden>
-            <h2>No tasks yet</h2>
-            <p>Start your first task to keep its briefs, reviews, and check results here.</p>
-            <button type="button" class="button secondary" data-go="task">Go to current task</button>
-          </div>
-          <div id="history-records" hidden>
-            <div class="history-toolbar">
-              <div>
-                <label for="history-task-select">Task</label>
-                <select id="history-task-select"><option value="">No tasks recorded yet</option></select>
-              </div>
-              <div>
-                <label for="run-status-filter">Check result</label>
-                <select id="run-status-filter">
-                  <option value="all">All results</option>
-                  <option value="failed">Failed</option>
-                  <option value="passed">Passed</option>
-                  <option value="execution_error">Execution errors</option>
-                </select>
-              </div>
+      <section id="panel-task" class="panel" hidden>
+        <div class="page-heading">
+          <div><h1>Current task</h1><p>Prepare guidance for the change you’re working on.</p></div>
+        </div>
+        <div id="start-task-card" class="surface">
+          <h2>Start a task</h2>
+          <form id="start-task-form">
+            <label for="task-description">What are you working on?</label>
+            <textarea id="task-description" rows="2" placeholder="Add a customer count to monthly reports" required maxlength="16000"></textarea>
+            <label for="task-paths">Files you plan to change <span class="label-note">Optional</span></label>
+            <textarea id="task-paths" rows="2" class="mono" placeholder="customer_app/reports.py" aria-describedby="scope-help"></textarea>
+            <p class="field-help" id="scope-help">Enter one project-relative path per line. Leave blank if the scope is still open.</p>
+            <button class="button primary">Start task</button>
+          </form>
+        </div>
+        <div id="active-task-card" hidden></div>
+        <div id="task-run-summary"></div>
+        <div id="brief-area"></div>
+      </section>
+
+      <section id="panel-review" class="panel" hidden>
+        <div class="page-heading">
+          <div><h1>Change review</h1><p>Compare file changes with the task’s starting point and brief.</p></div>
+          <button id="refresh-review" class="button primary" hidden>Save review</button>
+        </div>
+        <div class="review-intro empty-state">
+          <h2>No review yet</h2>
+          <p>Start a task to track which files change and which decisions apply.</p>
+          <button type="button" class="button secondary" data-go="task">Go to current task</button>
+        </div>
+        <p id="live-review-status" class="observation-note">Live updates show current changes. Save a review to keep that observation.</p>
+        <p id="review-observation" class="observation-note"></p>
+        <div id="review-area"></div>
+        <section id="check-controls" class="surface" hidden>
+          <h2>Verify a change</h2>
+          <form id="check-form">
+            <label for="check-id">Configured check</label>
+            <div class="inline">
+              <select id="check-id" required aria-describedby="check-help"></select>
+              <button class="button primary">Run trusted check</button>
             </div>
-            <div id="history-summary" class="summary-metrics"></div>
-            <div id="history-task-detail"></div>
-            <div class="section-toolbar"><h2>Recorded check runs</h2></div>
-            <div id="run-list"></div>
-            <div id="history-briefs"></div>
-          </div>
+          </form>
+          <p class="field-help" id="check-help">A check executes project code against captured files. Approve its recipe first with <code>handoff check trust &lt;check-id&gt;</code>.</p>
         </section>
+        <div id="check-result"></div>
+      </section>
 
-        <section id="panel-settings" class="panel" hidden>
-          <div class="page-heading">
-            <div><h1>Workspace settings</h1><p>Configuration and storage for this checkout.</p></div>
-            <button id="refresh-doctor" class="button secondary">Refresh diagnostics</button>
+      <section id="panel-history" class="panel" hidden>
+        <div class="page-heading">
+          <div><h1>Task history</h1><p>Revisit briefs, saved reviews, and check results from this checkout.</p></div>
+        </div>
+        <div id="history-empty" class="empty-state" hidden>
+          <h2>No tasks yet</h2>
+          <p>Start your first task to keep its briefs, reviews, and check results here.</p>
+          <button type="button" class="button secondary" data-go="task">Go to current task</button>
+        </div>
+        <div id="history-records" hidden>
+          <div class="history-toolbar">
+            <div>
+              <label for="history-task-select">Task</label>
+              <select id="history-task-select"><option value="">No tasks recorded yet</option></select>
+            </div>
+            <div>
+              <label for="run-status-filter">Check result</label>
+              <select id="run-status-filter">
+                <option value="all">All results</option>
+                <option value="failed">Failed</option>
+                <option value="passed">Passed</option>
+                <option value="execution_error">Execution errors</option>
+              </select>
+            </div>
           </div>
-          <div class="settings-grid">
-            <article><h2>File capture</h2><p>Snapshots cover tracked and nonignored files, up to 2 MiB per file, 50 MiB total, and 5,000 files. Open diagnostics to inspect the active exclusions.</p></article>
-            <article><h2>Local history</h2><p>Your captured files, receipts, drafts, and check results stay in the checkout’s private data directory. Find its path in diagnostics.</p></article>
-            <article><h2>Agent integration</h2><p>Use <code>handoff init --claude</code> to install advisory Claude Code hooks. Other coding agents can use an exported task brief.</p></article>
-            <article><h2>Brief size</h2><p>Set the UTF-8 byte budget in <code>.handoff/config.toml</code>, up to 8,000 bytes. Required decision wording is always kept intact.</p></article>
-          </div>
-          <details class="surface diagnostics"><summary>Workspace diagnostics</summary><pre id="doctor-output"></pre></details>
-        </section>
-      </main>
-    </div>
+          <div id="history-summary" class="summary-metrics"></div>
+          <div id="history-task-detail"></div>
+          <div class="section-toolbar"><h2>Recorded check runs</h2></div>
+          <div id="run-list"></div>
+          <div id="history-briefs"></div>
+        </div>
+      </section>
+
+      <section id="panel-settings" class="panel" hidden>
+        <div class="page-heading">
+          <div><h1>Workspace settings</h1><p>Configuration and storage for this checkout.</p></div>
+          <button id="refresh-doctor" class="button secondary">Refresh diagnostics</button>
+        </div>
+        <div class="settings-grid">
+          <article><h2>File capture</h2><p>Snapshots cover tracked and nonignored files, up to 2 MiB per file, 50 MiB total, and 5,000 files. Open diagnostics to inspect the active exclusions.</p></article>
+          <article><h2>Local history</h2><p>Your captured files, receipts, drafts, and check results stay in the checkout’s private data directory. Find its path in diagnostics.</p></article>
+          <article><h2>Agent integration</h2><p>Use <code>handoff init --claude</code> to install advisory Claude Code hooks. Other coding agents can use an exported task brief.</p></article>
+          <article><h2>Brief size</h2><p>Set the UTF-8 byte budget in <code>.handoff/config.toml</code>, up to 8,000 bytes. Required decision wording is always kept intact.</p></article>
+        </div>
+        <details class="surface diagnostics"><summary>Workspace diagnostics</summary><pre id="doctor-output"></pre></details>
+      </section>
+    </main>
 
     <dialog id="decision-dialog" aria-label="Decision details">
       <div class="dialog-top">
