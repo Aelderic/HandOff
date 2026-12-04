@@ -154,15 +154,17 @@ def test_proposal_stays_private_until_publication_then_retries_once(app: App) ->
 
 def test_publication_expected_hash_conflict_preserves_external_bytes(app: App) -> None:
     target = app.root / "docs/decisions/new-rule.md"
-    original = candidate(body="An external editor's existing wording.")
-    target.write_text(original)
+    original = (
+        candidate(body="An external editor's existing wording.").replace("\n", "\r\n").encode()
+    )
+    target.write_bytes(original)
     proposed = app.create_proposal(candidate())
     with pytest.raises(SaveConflict):
         app.publish_proposal(proposed["proposal_id"], request_id="publish-conflict")
-    assert target.read_text() == original
+    assert target.read_bytes() == original
     published = app.publish_proposal(
         proposed["proposal_id"],
-        expected_hash=digest(original.encode()),
+        expected_hash=digest(original),
         request_id="publish-reviewed",
     )
     assert published["status"] == "published"

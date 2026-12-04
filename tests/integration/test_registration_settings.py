@@ -59,6 +59,7 @@ def test_explicit_state_directory_is_bound_to_one_checkout(tmp_path: Path) -> No
         b'{"exclude_patterns": [], "unknown": 1}',
         b'{"exclude_patterns": ["src/**"]}' + b" " * 65536,
     ],
+    ids=["invalid-json", "array", "null", "scalar-pattern", "unknown-field", "oversize"],
 )
 def test_malformed_or_oversized_capture_preferences_are_typed_errors(
     tmp_path: Path, raw: bytes
