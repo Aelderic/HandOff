@@ -27,8 +27,8 @@ dependencies = [
 ]
 
 [project.urls]
-Repository = "https://github.com/Aelderic/HandOff"
-Issues = "https://github.com/Aelderic/HandOff/issues"
+Repository = "https://github.com/Aelderic/handoff"
+Issues = "https://github.com/Aelderic/handoff/issues"
 
 [project.optional-dependencies]
 # Keep the browser server optional; importing the core CLI must not load it.
