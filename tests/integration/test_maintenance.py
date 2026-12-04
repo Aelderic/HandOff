@@ -5,6 +5,7 @@ failures. Shared project files, trust and retained evidence have separate rules.
 """
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -262,3 +263,20 @@ def test_cleanup_failure_reports_committed_history_deletion_and_can_be_retried(
     assert (db.directory / "objects").is_dir()
     assert delete_history(db, confirmed=True)["cleanup_complete"] is True
     assert not (db.directory / "logs").exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows directory junctions")
+def test_cache_cleanup_unlinks_an_internal_junction(tmp_path: Path) -> None:
+    import _winapi
+
+    db = Database(tmp_path / "state")
+    seed(db)
+    external = tmp_path / "external"
+    external.mkdir()
+    marker = external / "keep.txt"
+    marker.write_text("keep")
+    junction = db.directory / "runs/run_finished/project/external"
+    _winapi.CreateJunction(str(external), str(junction))
+    result = clear_caches(db)
+    assert "runs/run_finished/project" in result["removed"]
+    assert marker.read_text() == "keep"

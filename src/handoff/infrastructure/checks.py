@@ -23,12 +23,14 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
 
 from handoff.domain.errors import HandOffError, UnsupportedInput
+from handoff.infrastructure.common import is_link
+from handoff.infrastructure.git import safe_path
 
 # Independent 256 KiB ceilings bound retained logs and accepted JSON results.
 # Keep draining process output after its log allowance is exhausted to avoid stalls.
@@ -40,7 +42,7 @@ _HELPER = Path(__file__).with_name("check_helper.py")
 _MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\Z", re.ASCII)
 # Include these environment choices in trust/freshness fingerprints. execute()
 # builds the actual paths per run rather than inheriting the caller's environment.
-_ENVIRONMENT = {
+_ENVIRONMENT: dict[str, Any] = {
     "profile": "stdlib-unittest-v1",
     "venv": "stdlib-cli-without-pip",
     "locale": "C",
@@ -50,6 +52,10 @@ _ENVIRONMENT = {
     "timezone": "UTC",
     "inherited_credentials": False,
 }
+
+
+if sys.platform == "win32":
+    _ENVIRONMENT.update(process_tree="windows-job-v1", path="Windows system directory")
 
 
 class ObjectReader(Protocol):
@@ -116,6 +122,14 @@ def normalise_recipe(recipe: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _system_env() -> dict[str, str]:
+    if sys.platform == "win32":
+        import win32api
+
+        return {"SystemRoot": win32api.GetWindowsDirectory(), "PATH": win32api.GetSystemDirectory()}
+    return {"PATH": os.defpath}
+
+
 def _probe_runtime(interpreter: str) -> dict[str, str]:
     """Ask the selected isolated Python for version, implementation and executable identity."""
     # A metadata probe should finish promptly; cap it separately from the test phase.
@@ -131,7 +145,7 @@ def _probe_runtime(interpreter: str) -> dict[str, str]:
         capture_output=True,
         check=True,
         timeout=5,
-        env={"PATH": os.defpath, "LC_ALL": "C", "TZ": "UTC"},
+        env={**_system_env(), "LC_ALL": "C", "TZ": "UTC"},
     )
     return json.loads(probe.stdout)
 
@@ -203,19 +217,11 @@ def strict_verdict(counts: Mapping[str, int], missing_selectors: list[str] | Non
     return "passed"
 
 
-def _safe_path(root: Path, relative: str) -> Path:
-    """Convert a captured relative path to a destination without allowing traversal."""
-    path = PurePosixPath(relative)
-    if not relative or path.is_absolute() or ".." in path.parts or "\x00" in relative:
-        raise ValueError(f"Invalid captured input path: {relative!r}")
-    return root.joinpath(*path.parts)
-
-
 def _materialise(snapshot: dict[str, Any], objects: ObjectReader, project: Path) -> None:
     """Copy verified manifest objects into a new private project directory."""
     project.mkdir(mode=0o700)
     for entry in snapshot["files"]:
-        destination = _safe_path(project, entry["path"])
+        destination = safe_path(project, entry["path"])
         data = objects.get(entry["sha256"])
         if len(data) != entry["size"] or hashlib.sha256(data).hexdigest() != entry["sha256"]:
             raise ValueError(f"Captured object failed digest verification: {entry['path']}")
@@ -263,10 +269,10 @@ def _input_changes(snapshot: dict[str, Any], project: Path, objects: ObjectReade
         return ignored
 
     changed: set[str] = set()
-    if project.is_symlink() or not project.is_dir():
+    if is_link(project) or not project.is_dir():
         return sorted([*expected, "<captured project directory replaced>"])
     for relative, entry in expected.items():
-        file = _safe_path(project, relative)
+        file = project.joinpath(*PurePosixPath(relative).parts)
         try:
             # A test may replace an ancestor directory with a link, not just replace a file.
             parents = [
@@ -276,12 +282,15 @@ def _input_changes(snapshot: dict[str, Any], project: Path, objects: ObjectReade
                     for i in range(1, len(PurePosixPath(relative).parts))
                 ],
             ]
-            if any(not stat.S_ISDIR(parent.lstat().st_mode) for parent in parents):
+            if any(
+                is_link(parent) or not stat.S_ISDIR(parent.lstat().st_mode) for parent in parents
+            ):
                 changed.add(relative)
                 continue
             info = file.lstat()
             if (
-                not stat.S_ISREG(info.st_mode)
+                is_link(file)
+                or not stat.S_ISREG(info.st_mode)
                 or file.stat().st_size != entry["size"]
                 or bool(info.st_mode & 0o111) != entry["executable"]
                 or hashlib.sha256(file.read_bytes()).hexdigest() != entry["sha256"]
@@ -296,7 +305,7 @@ def _input_changes(snapshot: dict[str, Any], project: Path, objects: ObjectReade
         for name in dirs:
             path = Path(folder, name)
             relative = path.relative_to(project).as_posix()
-            if path.is_symlink():
+            if is_link(path):
                 if not excluded(relative):
                     changed.add(relative)
             elif not excluded(relative + "/_handoff_eligibility_probe"):
@@ -348,6 +357,11 @@ def _run_process(
     remaining_log is a shared mutable byte budget across setup and test execution.
     Queue capacity bounds output in memory independently of the on-disk log cap.
     """
+    if sys.platform == "win32":
+        from handoff.infrastructure.windows_job import start_job
+
+        with start_job(args, cwd, env) as (process, terminate):
+            return _collect_output(process, terminate, timeout, log, remaining_log, cancel_event)
     process = subprocess.Popen(
         args,
         cwd=cwd,
@@ -358,6 +372,19 @@ def _run_process(
         shell=False,
         start_new_session=os.name == "posix",
     )
+    return _collect_output(
+        process, lambda: _terminate(process), timeout, log, remaining_log, cancel_event
+    )
+
+
+def _collect_output(
+    process: subprocess.Popen[bytes],
+    terminate: Callable[[], None],
+    timeout: float,
+    log: Any,
+    remaining_log: list[int],
+    cancel_event: threading.Event | None,
+) -> tuple[int, str | None, bool]:
     # At most 16 queued 8 KiB reads limit buffered output while the main loop polls.
     chunks: queue.Queue[bytes | None] = queue.Queue(maxsize=16)
 
@@ -384,10 +411,10 @@ def _run_process(
             if terminal is None:
                 if cancel_event is not None and cancel_event.is_set():
                     terminal = "cancelled"
-                    _terminate(process)
+                    terminate()
                 elif time.monotonic() >= deadline:
                     terminal = "timed_out"
-                    _terminate(process)
+                    terminate()
             try:
                 chunk = chunks.get(timeout=0.05)
             except queue.Empty:
@@ -404,11 +431,11 @@ def _run_process(
         process.wait(timeout=5)
         # A child may exit while leaving group members behind. Terminate the group
         # after every invocation as well as on timeout/cancellation.
-        _terminate(process)
+        terminate()
         return process.returncode, terminal, truncated
     finally:
         if process.poll() is None:
-            _terminate(process)
+            terminate()
         reader.join(timeout=1)
         if process.stdout is not None:
             process.stdout.close()
@@ -469,7 +496,7 @@ def execute(
         # Supply a small explicit environment instead of inheriting user credentials
         # and Python import settings. Trusted project code still has user permissions.
         env = {
-            "PATH": os.defpath,
+            **_system_env(),
             "HOME": str(private_home),
             "TMPDIR": str(private_tmp),
             "TEMP": str(private_tmp),
@@ -477,6 +504,8 @@ def execute(
             "LC_ALL": "C",
             "TZ": "UTC",
         }
+        if sys.platform == "win32":
+            env["USERPROFILE"] = str(private_home)
         helper_copy = run_dir / "check_helper.py"
         helper_copy.write_bytes(helper_bytes)
         recipe_path = run_dir / "recipe.json"
