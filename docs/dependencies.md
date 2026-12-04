@@ -37,6 +37,7 @@ The HandOff wheel does not vendor those packages' source.
 The parser relies on markdown-it-py source maps and the pinned PathSpec matching
 behavior. The browser packages static assets through FastAPI. The native adapters follow each
 host’s command-hook contract. [Claude Code](https://code.claude.com/docs/en/hooks) ·
+[Codex CLI](https://learn.chatgpt.com/docs/hooks) ·
 [Gemini CLI](https://geminicli.com/docs/hooks/reference/) ·
 [GitHub Copilot CLI](https://docs.github.com/en/copilot/reference/hooks-reference)
 Representative parser, matcher, browser, and hook contracts live in the

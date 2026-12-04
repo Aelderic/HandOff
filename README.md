@@ -4,8 +4,8 @@ HandOff brings a team’s accepted project decisions into its coding agents. Rec
 “keep leading zeros in customer IDs” once in Git. When another teammate’s agent
 edits the importer, it can see the rule and its source in the conversation.
 
-Use native hooks with Claude Code, Gemini CLI or GitHub Copilot CLI. Any agent
-that accepts text can also use an explicit brief. HandOff runs locally. The team
+Use native hooks with Claude Code, Codex CLI, Gemini CLI or GitHub Copilot CLI.
+Any agent that accepts text can also use an explicit brief. HandOff runs locally. The team
 shares Markdown decisions and TOML configuration through Git. Tasks, check
 approvals and captured files stay in each developer’s checkout-specific storage.
 
@@ -67,9 +67,13 @@ applies_to: ["customer_app/importer.py"]
 Keep customer identifiers as strings, including leading zeros.
 ```
 
-Run `handoff decision validate`. Review and commit the decision and
-`.handoff/config.toml` through your usual Git workflow. Each teammate installs
-HandOff, pulls those files, and runs `handoff doctor` in their own checkout.
+You can ask your coding agent, “Draft a HandOff decision to keep leading zeros
+in customer IDs, scoped to the importer.” Review its proposed Markdown, mark it
+`accepted` when the team agrees, run `handoff decision validate`, and share the
+record and `.handoff/config.toml` through your usual Git review. Once a teammate
+pulls the accepted version into their checkout, their next matching hook can
+surface the rule, even in an existing session. Each developer’s conversation
+and private task history stay separate.
 
 **2. Connect your usual agent.** In the project checkout, install the integration
 for your agent, then start a new session there. For example, if you use Claude Code:
@@ -78,7 +82,12 @@ for your agent, then start a new session there. For example, if you use Claude C
 handoff agent install claude
 ```
 
-Use `gemini` or `copilot` for the other CLIs. Keep `handoff` on the agent’s PATH.
+Use `codex`, `gemini` or `copilot` for the other CLIs. Keep `handoff` on the agent’s PATH.
+For Codex, install from the main worktree, open the trusted project in Codex CLI,
+review and trust the HandOff commands in `/hooks`, then start a new session.
+Linked worktrees use their own decision files and private capture policy.
+[Codex hook settings](https://learn.chatgpt.com/docs/hooks)
+
 Global rules appear at session start. File-specific rules appear when a supported
 edit tool touches a matching path. For example, editing the customer importer
 surfaces its rule, while editing an unrelated README can proceed quietly. Shell
@@ -87,18 +96,26 @@ commands and free-form prompts are outside this file matching.
 | Agent | When the agent sees a file rule | With `--guard`, before editing the accepted decision document itself |
 | --- | --- | --- |
 | Claude Code | Before the edit | Requests confirmation through Claude’s permission flow |
+| Codex CLI | At an `apply_patch` call, for the model’s next step | Shows a review reminder |
 | Gemini CLI | After a successful edit | Displays the question and rule preview in the terminal |
 | GitHub Copilot CLI | After a successful edit | Requests confirmation in an interactive CLI session |
 
 Use `handoff agent install claude --guard` to enable the extra review, substituting
 your provider name. Host permission settings govern how a request is handled.
 Uninstall with `handoff agent uninstall claude`. Claude uses local settings.
-Gemini and Copilot use project settings that teammates can review and share in Git.
+Codex, Gemini and Copilot use project settings that teammates can review and share in Git.
 Share the default advisory configuration for unattended Copilot sessions. Copilot
 autopilot can deny a guarded decision edit, and guarded installs require `handoff`
 on every participating teammate’s PATH.
 The hooks read accepted decisions and cache hashes to suppress repeated guidance.
 Prompts, transcripts and edited source text stay out of the hook cache.
+
+**Using standard ChatGPT?** In a chat with the GitHub app connected to your team’s
+repository, ask “Read the accepted decisions under `docs/decisions/` that apply
+to the customer importer and cite the files.” This retrieves committed Markdown
+on demand. Publishing a decision uses the coding agent or the team’s Git workflow.
+GitHub app availability depends on the workspace and ChatGPT surface.
+[Connecting GitHub to ChatGPT](https://help.openai.com/en/articles/11145903-connecting-github-to-chatgpt)
 
 **3. Track a task when you need a handover.** For a baseline, portable brief or
 review history, start a task before editing. This is optional for native hooks.
