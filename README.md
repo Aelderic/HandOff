@@ -114,7 +114,7 @@ commands and free-form prompts are outside this file matching.
 
 | Agent | When the agent sees a file rule | With `--guard`, before editing the accepted decision document itself |
 | --- | --- | --- |
-| Claude Code | Before the edit | Requests confirmation through Claude’s permission flow |
+| Claude Code | With the edit tool’s result, for the model’s next step | Requests confirmation through Claude’s permission flow |
 | Codex CLI | At an `apply_patch` call, for the model’s next step | Shows a review reminder |
 | Gemini CLI | After a successful edit | Displays the question and rule preview in the terminal |
 | GitHub Copilot CLI | After a successful edit | Requests confirmation in an interactive CLI session |
