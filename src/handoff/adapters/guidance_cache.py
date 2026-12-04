@@ -44,9 +44,15 @@ def delivery_needed(
                 db.execute("DELETE FROM seen WHERE session = ?", (key,))
             if context:
                 content = hashlib.sha256(context.encode()).digest()
-                inserted = db.execute("INSERT OR IGNORE INTO seen VALUES (?, ?)", (key, content))
-                needed = inserted.rowcount > 0
+                # A return to earlier wording matters after a different rule was
+                # shown. Older caches may contain several entries for one session.
+                previous = db.execute(
+                    "SELECT context FROM seen WHERE session = ? ORDER BY rowid DESC LIMIT 1", (key,)
+                ).fetchone()
+                needed = previous != (content,)
                 if needed:
+                    db.execute("DELETE FROM seen WHERE session = ?", (key,))
+                    db.execute("INSERT INTO seen VALUES (?, ?)", (key, content))
                     db.execute(
                         "DELETE FROM seen WHERE rowid IN "
                         "(SELECT rowid FROM seen ORDER BY rowid DESC LIMIT -1 OFFSET ?)",
