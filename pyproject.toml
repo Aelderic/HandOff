@@ -23,6 +23,7 @@ classifiers = [
 # platform-specific storage locations and the CLI. No model SDK is required.
 dependencies = [
   "pydantic==2.12.3", "PyYAML==6.0.3", "markdown-it-py==4.0.0",
+  "pywin32==312; sys_platform == 'win32'",
   "pathspec==0.12.1", "platformdirs==4.5.0", "typer==0.20.0",
 ]
 

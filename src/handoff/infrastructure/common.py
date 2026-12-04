@@ -7,6 +7,7 @@ File replacement avoids exposing partially written content to other readers.
 import hashlib
 import json
 import os
+import stat
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,6 +35,17 @@ def now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def is_link(path: Path) -> bool:
+    """Treat Windows junctions and other reparse points as links."""
+    try:
+        info = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
 def atomic_write(path: Path, content: bytes, mode: int = 0o600) -> None:
     """Replace a file after writing and syncing its complete replacement bytes.
 
@@ -44,7 +56,8 @@ def atomic_write(path: Path, content: bytes, mode: int = 0o600) -> None:
     fd, name = tempfile.mkstemp(prefix=".handoff-", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as stream:
-            os.fchmod(stream.fileno(), mode)
+            if os.name == "posix":
+                os.fchmod(stream.fileno(), mode)
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())

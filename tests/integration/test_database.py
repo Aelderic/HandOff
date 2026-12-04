@@ -180,10 +180,9 @@ def test_owner_lease_rejects_symlink_file_and_parent(tmp_path: Path) -> None:
 
 
 def test_process_exit_releases_owner_lease_even_if_pid_would_appear_live(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, child_line
 ) -> None:
     import json
-    import selectors
     import subprocess
     import sys
 
@@ -209,10 +208,7 @@ sys.stdin.read(1)
     )
     try:
         assert process.stdout is not None and process.stdin is not None
-        with selectors.DefaultSelector() as selector:
-            selector.register(process.stdout, selectors.EVENT_READ)
-            assert selector.select(timeout=10), "Lease child did not finish startup"
-        message = json.loads(process.stdout.readline())
+        message = json.loads(child_line(process.stdout))
         assert db.owner_alive(message["lease"])
         process.stdin.write("x")
         process.stdin.flush()

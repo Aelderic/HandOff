@@ -11,6 +11,7 @@ require network access.
 | --- | --- | --- |
 | [Python](https://www.python.org/) | Runtime, SQLite, Git subprocesses, and isolated verifier | PSF |
 | [Pydantic](https://github.com/pydantic/pydantic) | Boundary schemas | MIT |
+| [pywin32](https://github.com/mhammond/pywin32) | Native Windows file locks, directory handles, and process jobs | PSF and included upstream notices |
 | [PyYAML](https://github.com/yaml/pyyaml) | Safe, bounded decision metadata parsing | MIT |
 | [markdown-it-py](https://github.com/executablebooks/markdown-it-py) | Markdown token maps for original source slices | MIT |
 | [PathSpec](https://github.com/cpburnz/python-pathspec) | Positive path patterns | MPL-2.0 |

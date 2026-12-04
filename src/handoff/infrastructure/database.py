@@ -1,10 +1,9 @@
 """Short transactions and one application lock for a checkout's private history.
 
-sqlite3 persists records; fcntl coordinates independent local processes.
+SQLite persists records. Kernel file locks coordinate independent local processes.
 The threading lock only protects this process's retained lease descriptors.
 """
 
-import fcntl
 import os
 import re
 import sqlite3
@@ -19,6 +18,8 @@ from pathlib import Path
 from typing import Any
 
 from handoff.domain.errors import StorageUnavailable
+from handoff.infrastructure.common import is_link
+from handoff.infrastructure.locking import create_lease, try_lock, unlock
 
 # A process may create several App/Database instances for the same checkout.
 # Retaining the descriptor here binds the lease to the process, not an object's
@@ -73,10 +74,10 @@ class Database:
         """Locate lease files without following links outside the intended storage."""
         directory = self.directory.absolute()
         for parent in (directory, *directory.parents):
-            if parent.is_symlink():
+            if is_link(parent):
                 raise StorageUnavailable("Owner lease storage cannot use symlink parents.")
         owned = directory / "owned"
-        if owned.is_symlink():
+        if is_link(owned):
             raise StorageUnavailable("Owner lease storage cannot be a symlink.")
         if create:
             owned.mkdir(mode=0o700, exist_ok=True)
@@ -106,18 +107,10 @@ class Database:
                         raise StorageUnavailable("A live owner lease file was replaced.")
                     return name
                 name = uuid.uuid4().hex + ".lock"
-                descriptor = os.open(
-                    owned / name,
-                    os.O_RDWR
-                    | os.O_CREAT
-                    | os.O_EXCL
-                    | getattr(os, "O_NOFOLLOW", 0)
-                    | getattr(os, "O_CLOEXEC", 0),
-                    0o600,
-                )
+                descriptor = create_lease(owned / name)
                 try:
                     os.set_inheritable(descriptor, False)
-                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    try_lock(descriptor)
                     _OWNER_REGISTRY[key] = (name, descriptor)
                 except BaseException:
                     os.close(descriptor)
@@ -161,10 +154,10 @@ class Database:
             try:
                 # Shared probes do not make an abandoned lease appear owned to
                 # another simultaneous probe; live owners hold exclusive locks.
-                fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                try_lock(descriptor, shared=True)
             except BlockingIOError:
                 return True
-            fcntl.flock(descriptor, fcntl.LOCK_UN)
+            unlock(descriptor)
             return False
         except FileNotFoundError:
             return False
@@ -213,7 +206,7 @@ class Database:
             deadline = time.monotonic() + timeout
             while True:
                 try:
-                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    try_lock(stream.fileno())
                     break
                 except BlockingIOError:
                     if time.monotonic() >= deadline:
@@ -224,7 +217,7 @@ class Database:
             try:
                 yield
             finally:
-                fcntl.flock(stream, fcntl.LOCK_UN)
+                unlock(stream.fileno())
 
     def rows(self, sql: str, parameters: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
         """Run a parameterized query and return ordinary dictionaries to callers."""

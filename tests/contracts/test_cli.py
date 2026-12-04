@@ -1,6 +1,5 @@
 """Check CLI output, exact exports, retries and error handling in child processes."""
 
-import fcntl
 import json
 import os
 import shutil
@@ -12,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from handoff.application import App
+from handoff.infrastructure.locking import try_lock
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "examples/customer-project"
 
@@ -297,7 +297,7 @@ def test_installed_hook_deadline_covers_application_construction_lock(
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     database_exists = (state / "state.sqlite3").exists()
     assert database_exists is not fresh_state
-    executable = Path(sys.executable).with_name("handoff")
+    executable = Path(sys.executable).with_name("handoff.exe" if os.name == "nt" else "handoff")
     assert executable.is_file(), "The installed console entry point must be tested"
     environment = {
         key: value
@@ -313,7 +313,7 @@ def test_installed_hook_deadline_covers_application_construction_lock(
     with (state / "state.lock").open("a+b") as lock:
         # Hold the actual cross-process lock through response collection. A hook
         # cannot pass this test by waiting for construction's normal five-second wait.
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try_lock(lock.fileno())
         started = time.monotonic()
         process = subprocess.Popen(
             [str(executable), "--root", str(root), "--state-dir", str(state), "hook"],

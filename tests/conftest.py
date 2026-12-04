@@ -16,3 +16,17 @@ def isolate_git_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+
+
+@pytest.fixture
+def child_line():
+    """Read one readiness message with a deadline, including from Windows pipes."""
+    from queue import Queue
+    from threading import Thread
+
+    def read(stream):
+        result = Queue()
+        Thread(target=lambda: result.put(stream.readline()), daemon=True).start()
+        return result.get(timeout=10)
+
+    return read
