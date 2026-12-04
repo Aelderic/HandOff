@@ -20,6 +20,7 @@ from typing import Any
 from handoff.domain.errors import StorageUnavailable
 from handoff.infrastructure.common import is_link
 from handoff.infrastructure.locking import create_lease, try_lock, unlock
+from handoff.infrastructure.timeouts import remaining_timeout
 
 # A process may create several App/Database instances for the same checkout.
 # Retaining the descriptor here binds the lease to the process, not an object's
@@ -177,10 +178,9 @@ class Database:
         try:
             # SQLite waits up to three seconds for its own transaction locks.
             # This is separate from lock()'s five-second application-operation wait.
-            connection = sqlite3.connect(self.path, timeout=3)
+            connection = sqlite3.connect(self.path, timeout=remaining_timeout(3))
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA foreign_keys=ON")
-            connection.execute("PRAGMA busy_timeout=3000")
             try:
                 yield connection
                 connection.commit()
@@ -203,7 +203,7 @@ class Database:
         from changing project files. Always release it when the with block exits.
         """
         with (self.directory / "state.lock").open("a+b") as stream:
-            deadline = time.monotonic() + timeout
+            deadline = time.monotonic() + remaining_timeout(timeout)
             while True:
                 try:
                     try_lock(stream.fileno())

@@ -7,6 +7,9 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any, BinaryIO, TextIO
 
+from handoff.infrastructure.timeouts import DeadlineExceeded as HookDeadline
+from handoff.infrastructure.timeouts import time_budget
+
 # Local input-size guard: accept at most 1 MiB of UTF-8 event JSON, including prompt text.
 MAX_EVENT_BYTES = 1_048_576
 
@@ -15,24 +18,17 @@ class HookInputError(ValueError):
     """The bounded host event does not match a supported input contract."""
 
 
-class HookDeadline(BaseException):
-    """Cancel hook work without being swallowed by ordinary I/O/error handlers.
-
-    Like KeyboardInterrupt, this is asynchronous control flow, not an operation's
-    recoverable error. Cleanup uses finally; only the hook boundary handles it.
-    """
-
-
 @contextmanager
 def deadline(seconds: float) -> Iterator[None]:
-    """Bound POSIX main-thread work, restoring the previous handler/timer settings."""
+    """Use a POSIX main-thread alarm or a cooperative budget for blocking I/O."""
     if (
         not hasattr(signal, "setitimer")
         or threading.current_thread() is not threading.main_thread()
     ):
-        # This fallback cannot enforce a local timer. The supported CLI path runs
-        # on a POSIX main thread; the host also controls its own process timeout.
-        yield
+        # Windows has no SIGALRM. Bound the checkout lock, SQLite and Git waits
+        # cooperatively; the host retains its own outer process timeout.
+        with time_budget(seconds):
+            yield
         return
 
     def expired(_signum: int, _frame: Any) -> None:

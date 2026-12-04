@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from handoff.domain.errors import UnsupportedInput
 from handoff.infrastructure.common import fingerprint, is_link
+from handoff.infrastructure.timeouts import remaining_timeout
 
 
 @dataclass(frozen=True)
@@ -30,7 +31,7 @@ class Checkout:
                 ["git", "-C", str(self.root), *args],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
-                timeout=15,
+                timeout=remaining_timeout(15),
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
@@ -104,35 +105,29 @@ def safe_path(root: Path, relative: str) -> Path:
     return candidate
 
 
-def register(path: Path) -> Checkout:
-    """Identify a checkout by local root and Git directory, distinguishing clones/worktrees."""
+def _git_path(path: Path, option: str) -> Path:
+    """Read one Git path per invocation so a newline in its name is unambiguous."""
     try:
         result = subprocess.run(
-            ["git", "-C", str(path), "rev-parse", "--show-toplevel", "--absolute-git-dir"],
+            ["git", "-C", str(path), "rev-parse", option],
             capture_output=True,
             stdin=subprocess.DEVNULL,
-            timeout=15,
+            timeout=remaining_timeout(15),
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except OSError as exc:
         raise UnsupportedInput("Install Git before registering a checkout.") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise UnsupportedInput("Git did not finish inspecting this checkout in time.") from exc
     if result.returncode:
         raise UnsupportedInput("This directory is not a Git checkout. Run git init first.")
-    # Git's root can contain a newline; obtain each output separately in that rare case.
-    root_result = subprocess.run(
-        ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
-        capture_output=True,
-        timeout=15,
-        check=True,
-    )
-    root = Path(os.fsdecode(root_result.stdout.removesuffix(b"\n"))).resolve()
-    git_result = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--absolute-git-dir"],
-        capture_output=True,
-        timeout=15,
-        check=True,
-    )
-    git_dir = Path(os.fsdecode(git_result.stdout.removesuffix(b"\n"))).resolve()
+    return Path(os.fsdecode(result.stdout.removesuffix(b"\n"))).resolve()
+
+
+def register(path: Path) -> Checkout:
+    """Identify a checkout by local root and Git directory, distinguishing clones/worktrees."""
+    root = _git_path(path, "--show-toplevel")
+    git_dir = _git_path(root, "--absolute-git-dir")
     # Local paths distinguish clones and linked worktrees sharing the same remote.
     # Use a shortened hash as the local storage key; it is not a Git commit ID.
     return Checkout(root, git_dir, fingerprint({"root": str(root), "git_dir": str(git_dir)})[:24])
