@@ -15,13 +15,13 @@ if sys.platform == "win32":
 
     @contextmanager
     def _pin_directory(path: Path) -> Iterator[None]:
-        # Denying delete sharing prevents renames and replacements while walking
-        # children. OPEN_REPARSE_POINT inspects the named directory itself.
+        # Deny both write and delete sharing to keep this directory from changing
+        # reparse state or being replaced while its children are enumerated.
         try:
             handle = win32file.CreateFile(
                 str(path),
-                0,  # Metadata-only access.
-                win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE,
+                win32con.GENERIC_READ,
+                win32con.FILE_SHARE_READ,
                 None,
                 win32con.OPEN_EXISTING,
                 win32file.FILE_FLAG_BACKUP_SEMANTICS | win32file.FILE_FLAG_OPEN_REPARSE_POINT,

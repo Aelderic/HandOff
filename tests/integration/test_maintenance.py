@@ -280,3 +280,16 @@ def test_cache_cleanup_unlinks_an_internal_junction(tmp_path: Path) -> None:
     result = clear_caches(db)
     assert "runs/run_finished/project" in result["removed"]
     assert marker.read_text() == "keep"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows directory sharing modes")
+def test_cleanup_pin_rejects_directory_replacement(tmp_path: Path) -> None:
+    from handoff.infrastructure.windows_cleanup import _pin_directory
+
+    original = tmp_path / "original"
+    relocated = tmp_path / "relocated"
+    original.mkdir()
+    with _pin_directory(original), pytest.raises(PermissionError):
+        original.rename(relocated)
+    original.rename(relocated)
+    assert relocated.is_dir()
