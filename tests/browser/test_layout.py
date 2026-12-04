@@ -346,3 +346,41 @@ def test_review_links_only_matching_decision_versions(browser: Any, app: App) ->
             playwright.expect(raw).to_contain_text("document_sha256")
         finally:
             page.close()
+
+
+def test_library_filters_and_links_to_the_current_task(browser: Any, app: App) -> None:
+    decisions = app.root / "docs/decisions"
+    proposed = (decisions / "customer-identifiers.md").read_text()
+    (decisions / "review-labels.md").write_text(
+        proposed.replace("id: customer-identifiers", "id: review-labels")
+        .replace("status: accepted", "status: proposed")
+        .replace("# Preserve customer identifiers", "# Review labels")
+    )
+    with serve(app) as url:
+        page = browser.new_page()
+        try:
+            page.goto(url)
+            cards = page.locator("#decisions-list .decision-card")
+            playwright.expect(cards).to_have_count(2)
+            page.locator("#decision-filter").select_option("proposed")
+            playwright.expect(cards).to_have_count(1)
+            playwright.expect(cards).to_contain_text("Review labels")
+            page.locator("#decision-search").fill("customer-identifiers")
+            playwright.expect(page.get_by_text("No matching decisions")).to_be_visible()
+            playwright.expect(page.locator("#library-count")).to_have_text("0")
+            playwright.expect(page.locator("#accepted-count")).to_have_text("1")
+            page.locator("#decision-filter").select_option("accepted")
+            playwright.expect(cards).to_contain_text("Preserve customer identifiers")
+
+            page.get_by_role("button", name="Start a task", exact=True).click()
+            playwright.expect(page.locator("#start-task-form")).to_be_visible()
+            page.locator("#task-description").fill("Update imports")
+            page.locator("#task-paths").fill("customer_app/importer.py")
+            page.locator("#start-task-form button").click()
+            page.locator('[data-tab="decisions"]').click()
+            playwright.expect(page.locator("#context-task-title")).to_have_text("Update imports")
+            playwright.expect(page.locator("#context-task-summary")).to_have_text("1 path in scope")
+            page.get_by_role("button", name="Open task", exact=True).click()
+            playwright.expect(page.locator("#active-task-card")).to_be_visible()
+        finally:
+            page.close()

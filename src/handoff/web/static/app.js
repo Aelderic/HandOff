@@ -186,10 +186,12 @@ function decisionRow(title, description, path, state, open) {
 
 function renderDecisions() {
   const query = $("#decision-search").value.trim().toLowerCase();
-  const items = library.filter((record) =>
-    [record.title, record.id, record.path, record.raw_text, ...record.applies_to]
-      .some((text) => text?.toLowerCase().includes(query)),
-  );
+  const state = $("#decision-filter").value;
+  const items = library.filter((record) => {
+    if (state && record.effective_state !== state) return false;
+    return [record.title, record.id, record.path, record.raw_text, ...record.applies_to]
+      .some((text) => text?.toLowerCase().includes(query));
+  });
   const target = $("#decisions-list");
   target.replaceChildren();
   for (const record of items) {
@@ -205,9 +207,9 @@ function renderDecisions() {
     target.append(row);
   }
   if (!items.length) {
-    const title = query ? "No matching decisions" : "No shared decisions yet";
-    const help = query
-      ? "Try a different title, rule, or file path."
+    const title = query || state ? "No matching decisions" : "No shared decisions yet";
+    const help = query || state
+      ? "Change the status filter or search for another title, rule, or path."
       : "Import a proposal to draft your first decision, or pull one from a teammate.";
     target.append(empty(title, help));
   }
@@ -215,7 +217,7 @@ function renderDecisions() {
   const accepted = library.filter(
     (record) => record.effective_state === "accepted",
   );
-  $("#library-count").textContent = library.length;
+  $("#library-count").textContent = items.length;
   $("#accepted-count").textContent = accepted.length;
   $("#global-count").textContent = accepted.filter((record) =>
     record.applies_to.includes("**"),
@@ -282,6 +284,12 @@ function showDecision(record) {
 }
 /** Rebuild task controls from activeTask/currentBriefs, or show the start form. */
 function renderTask() {
+  $("#context-task-title").textContent = activeTask?.description || "No task in progress";
+  const scope = activeTask?.paths.length;
+  $("#context-task-summary").textContent = activeTask
+    ? (scope ? `${scope} ${scope === 1 ? "path" : "paths"} in scope` : "Open file scope")
+    : "Bring these decisions into a brief for your next change.";
+  $("#context-task-action").textContent = activeTask ? "Open task" : "Start a task";
   $("#start-task-card").hidden = Boolean(activeTask);
   $("#active-task-card").hidden = !activeTask;
   $("#task-dot").classList.toggle("on", Boolean(activeTask));
@@ -867,6 +875,7 @@ document
     button.addEventListener("click", () => button.closest("dialog").close()),
   );
 $("#decision-search").addEventListener("input", renderDecisions);
+$("#decision-filter").addEventListener("change", renderDecisions);
 $("#refresh-workspace").addEventListener("click", (event) =>
   pending(event.currentTarget, loadWorkspace, false),
 );
