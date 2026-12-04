@@ -519,7 +519,7 @@ function renderReview(review) {
   const target = $("#review-area");
   target.replaceChildren();
   const decisions = new Map(
-    library.map((record) => [record.document_sha256, record]),
+    workspace.decisions.map((record) => [record.document_sha256, record]),
   );
   const briefs = new Map(
     workspace.briefs.map((brief) => [brief.brief_id, `Brief ${brief.receipt.sequence}`]),
@@ -789,7 +789,14 @@ function renderWorkspace(data) {
   });
   updateView("history", [data.tasks, data.selected_task, data.briefs, data.check_runs, data.review, $("#run-status-filter").value],
     [$("#history-task-detail"), $("#run-list"), $("#history-briefs")], renderHistory);
-  updateView("review", [data.selected_task, data.review, data.check_runs], [$("#review-area"), $("#check-result")], renderLiveReview);
+  // Closed reviews stay fixed, but their links open decisions in the current checkout.
+  const decisionVersions = data.decisions.map((record) => [record.path, record.document_sha256]);
+  updateView(
+    "review",
+    [data.selected_task, data.review, data.check_runs, decisionVersions],
+    [$("#review-area"), $("#check-result")],
+    renderLiveReview,
+  );
   if (!$("#auth-panel").hidden) {
     $("#auth-panel").hidden = true;
     showView(false);

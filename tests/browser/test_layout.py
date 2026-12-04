@@ -344,6 +344,32 @@ def test_review_links_only_matching_decision_versions(browser: Any, app: App) ->
             ).to_be_visible()
             review.get_by_text("Full review record", exact=True).click()
             playwright.expect(raw).to_contain_text("document_sha256")
+
+            app.close_task()
+            refresh = page.locator("#refresh-workspace")
+            refresh.click()
+            playwright.expect(page.locator("#review-observation")).to_contain_text(
+                "Saved final review"
+            )
+            saved = raw.text_content()
+
+            renamed = source.with_name("identifiers.md")
+            source.rename(renamed)
+            refresh.click()
+            playwright.expect(refresh).to_be_enabled()
+            current.get_by_role("button", name="Keep customer IDs").click()
+            dialog = page.get_by_role("dialog")
+            dialog.get_by_text("Source and version", exact=True).click()
+            playwright.expect(
+                dialog.get_by_text("docs/decisions/identifiers.md", exact=True)
+            ).to_be_visible()
+            page.keyboard.press("Escape")
+
+            renamed.write_text("Invalid decision document")
+            refresh.click()
+            playwright.expect(page.locator("#live-workspace-error")).to_be_visible()
+            playwright.expect(current.get_by_role("button")).to_have_count(0)
+            assert raw.text_content() == saved
         finally:
             page.close()
 
