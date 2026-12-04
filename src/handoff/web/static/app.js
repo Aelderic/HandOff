@@ -82,7 +82,6 @@ function showView(focus = true) {
     if (active) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
-  $("#breadcrumb-current").textContent = viewNames[view];
   document.title = `${viewNames[view]} · HandOff`;
   if (focus) {
     for (const dialog of document.querySelectorAll("dialog[open]")) {
