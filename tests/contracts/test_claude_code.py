@@ -108,8 +108,12 @@ def test_stop_never_prepares_or_closes(tmp_path: Path) -> None:
 def test_no_task_never_invents_baseline(tmp_path: Path) -> None:
     app = ApplicationDouble(tmp_path)
     app.active = None
-    result = handle_event(app, event(tmp_path))
-    assert "no active task" in result["hookSpecificOutput"]["additionalContext"]
+    result = handle_event(app, event(tmp_path, "SessionStart", source="startup"))
+    assert "no active task" in result["systemMessage"] and "hookSpecificOutput" not in result
+    assert handle_event(app, event(tmp_path)) == {}
+    assert handle_event(app, event(tmp_path, "SessionStart", source="compact")) == {}
+    tool = event(tmp_path, "PostToolUse", tool_name="Edit", tool_input={}, tool_use_id="tool-1")
+    assert handle_event(app, tool) == {}
     assert app.calls == []
 
 

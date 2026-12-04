@@ -112,12 +112,11 @@ def handle_event(
         raise HookInputError("Hook cwd is outside the registered checkout.") from exc
     task = app.active_task()
     if task is None:
-        if name == "Stop" or (name == "PostToolUse" and event["tool_name"] in READ_ONLY_TOOLS):
-            return {}
-        return _context(
-            name,
-            "HandOff has no active task. Start one explicitly with `handoff task start` to capture a baseline and prepare reviewed project guidance.",
-        )
+        if name == "SessionStart" and event["source"] == "startup":
+            return {
+                "systemMessage": "HandOff has no active task. Use `handoff task start` to track one."
+            }
+        return {}
     # Tie guidance to this conversation. SessionStart advances the context counter
     # so earlier briefs are history, not assumed guidance for the new context.
     app.bind_session(event["session_id"], reset=name == "SessionStart")
