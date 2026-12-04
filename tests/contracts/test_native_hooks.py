@@ -268,3 +268,31 @@ def test_invalid_input_and_unavailable_guidance_fail_open_without_echoing_payloa
         )
         assert json.loads(output.getvalue()) == {}
     assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(
+    ("provider", "session_field"), [("gemini", "session_id"), ("copilot", "sessionId")]
+)
+def test_compaction_silently_resets_only_the_current_session(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, provider: str, session_field: str
+) -> None:
+    lookups = []
+
+    def lookup(root: Path, path: str | None, **kwargs: Any) -> Guidance:
+        lookups.append(path)
+        return Guidance(RULE)
+
+    monkeypatch.setattr(native_hooks, "lookup_guidance", lookup)
+    edit = event(provider, "after", checkout)
+    other = {**edit, session_field: "another-session"}
+    assert invoke(provider, "after", checkout, edit)
+    assert invoke(provider, "after", checkout, other)
+    assert invoke(provider, "after", checkout, edit) == {}
+    compact = {"cwd": str(checkout), session_field: edit[session_field], "trigger": "auto"}
+    if provider == "gemini":
+        compact["hook_event_name"] = "PreCompress"
+    before = len(lookups)
+    assert invoke(provider, "compact", checkout, compact) == {}
+    assert len(lookups) == before
+    assert invoke(provider, "after", checkout, other) == {}
+    assert invoke(provider, "after", checkout, edit)

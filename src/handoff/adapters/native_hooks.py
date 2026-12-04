@@ -8,12 +8,8 @@ from typing import Any, BinaryIO, TextIO
 from handoff.adapters.guidance_cache import delivery_needed
 from handoff.adapters.hook_io import HookDeadline, deadline, read_event
 from handoff.application.agent_guidance import Guidance, lookup_guidance
+from handoff.infrastructure.hook_definitions import NATIVE_EVENTS
 
-_EVENTS = {
-    "claude": {"start": "SessionStart", "before": "PreToolUse"},
-    "gemini": {"start": "SessionStart", "before": "BeforeTool", "after": "AfterTool"},
-    "copilot": {"start": "sessionStart", "before": "preToolUse", "after": "postToolUse"},
-}
 _EDIT_PATHS = {
     "claude": {"Edit": "file_path", "Write": "file_path", "NotebookEdit": "notebook_path"},
     "gemini": {"write_file": "file_path", "replace": "file_path"},
@@ -53,7 +49,7 @@ def _guidance(
     state_dir: Path | None,
     guard: bool,
 ) -> tuple[str, Guidance] | None:
-    expected = _EVENTS.get(provider, {}).get(phase)
+    expected = NATIVE_EVENTS.get(provider, {}).get(phase)
     if not expected:
         return None
     if provider == "copilot":
@@ -79,6 +75,13 @@ def _guidance(
     cwd = Path(raw_cwd).resolve()
     if not cwd.is_relative_to(root):
         return None
+
+    if phase == "compact":
+        # The host may summarize away previously delivered project rules. Forget
+        # our receipt so the next matching edit can supply current wording again.
+        if event.get("trigger") not in ("manual", "auto"):
+            return None
+        return session, Guidance()
 
     path = None
     if phase != "start":
@@ -111,7 +114,7 @@ def _response(provider: str, phase: str, context: str, question: str) -> dict[st
     if not fields or provider == "copilot":
         return fields
     if provider == "claude":
-        fields["hookEventName"] = _EVENTS[provider][phase]
+        fields["hookEventName"] = NATIVE_EVENTS[provider][phase]
     return {"hookSpecificOutput": fields}
 
 
@@ -143,7 +146,9 @@ def run_native_hook(
     session, guidance = advice
     context = guidance.context if phase != "before" or provider == "claude" else ""
     question = guidance.question if guard and phase == "before" else ""
-    with delivery_needed(root, provider, session, context, restart=phase == "start") as needed:
+    with delivery_needed(
+        root, provider, session, context, restart=phase in {"start", "compact"}
+    ) as needed:
         response = _response(provider, phase, context if needed else "", question)
         output.write(json.dumps(response) + "\n")
         output.flush()

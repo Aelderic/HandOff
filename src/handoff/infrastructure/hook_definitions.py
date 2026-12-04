@@ -14,6 +14,22 @@ class Agent(StrEnum):
     copilot = "copilot"
 
 
+NATIVE_EVENTS: dict[str, dict[str, str]] = {
+    Agent.claude: {"start": "SessionStart", "before": "PreToolUse"},
+    Agent.gemini: {
+        "start": "SessionStart",
+        "after": "AfterTool",
+        "before": "BeforeTool",
+        "compact": "PreCompress",
+    },
+    Agent.copilot: {
+        "start": "sessionStart",
+        "after": "postToolUse",
+        "before": "preToolUse",
+        "compact": "preCompact",
+    },
+}
+
 SETTINGS_PATHS = {
     Agent.claude: ".claude/settings.local.json",
     Agent.gemini: ".gemini/settings.json",
@@ -34,19 +50,10 @@ def legacy_entries(root: Path, state_dir: Path) -> dict[str, Any]:
 
 def native_entries(agent: Agent, guard: bool) -> dict[str, Any]:
     """Build only the events supported by the host, using repo-portable commands."""
-    if agent is Agent.claude:
-        events = {"SessionStart": "start", "PreToolUse": "before"}
-    elif agent is Agent.gemini:
-        events = {"SessionStart": "start", "AfterTool": "after"}
-        if guard:
-            events["BeforeTool"] = "before"
-    else:
-        events = {"sessionStart": "start", "postToolUse": "after"}
-        if guard:
-            events["preToolUse"] = "before"
-
     result: dict[str, Any] = {}
-    for event, phase in events.items():
+    for phase, event in NATIVE_EVENTS[agent].items():
+        if phase == "before" and agent is not Agent.claude and not guard:
+            continue
         args = ["agent", "hook", agent.value, phase]
         if guard and phase == "before":
             args.append("--guard")
@@ -58,7 +65,7 @@ def native_entries(agent: Agent, guard: bool) -> dict[str, Any]:
                 "cwd": ".",
                 "timeoutSec": 5,
             }
-            if phase != "start":
+            if phase in {"before", "after"}:
                 result[event]["matcher"] = "edit|create"
         elif agent is Agent.claude:
             hook = {"type": "command", "command": " ".join(["handoff", *args]), "timeout": 5}
@@ -78,6 +85,6 @@ def native_entries(agent: Agent, guard: bool) -> dict[str, Any]:
                     }
                 ]
             }
-            if phase != "start":
+            if phase in {"before", "after"}:
                 result[event]["matcher"] = "^(write_file|replace)$"
     return result

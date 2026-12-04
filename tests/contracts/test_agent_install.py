@@ -16,8 +16,8 @@ from handoff.infrastructure.integration import install, uninstall
 
 EVENTS = {
     Agent.claude: ("SessionStart", "PreToolUse"),
-    Agent.gemini: ("SessionStart", "AfterTool", "BeforeTool"),
-    Agent.copilot: ("sessionStart", "postToolUse", "preToolUse"),
+    Agent.gemini: ("SessionStart", "AfterTool", "BeforeTool", "PreCompress"),
+    Agent.copilot: ("sessionStart", "postToolUse", "preToolUse", "preCompact"),
 }
 
 
@@ -32,11 +32,15 @@ def test_settings_match_the_host_and_guard_can_be_disabled(tmp_path: Path, agent
     settings = json.loads(raw)
     assert set(result["added"]) == set(settings["hooks"]) == set(EVENTS[agent])
     for event, (entry,) in settings["hooks"].items():
-        phase = (
-            "start"
-            if event.lower().endswith("start")
-            else ("before" if event.lower().startswith(("pre", "before")) else "after")
-        )
+        if event in {"PreCompress", "preCompact"}:
+            phase = "compact"
+            assert "matcher" not in entry
+        elif event.lower().endswith("start"):
+            phase = "start"
+        elif event in {"PreToolUse", "BeforeTool", "preToolUse"}:
+            phase = "before"
+        else:
+            phase = "after"
         args = ["agent", "hook", agent.value, phase]
         if phase == "before":
             args.append("--guard")
@@ -44,13 +48,13 @@ def test_settings_match_the_host_and_guard_can_be_disabled(tmp_path: Path, agent
             assert settings["version"] == 1
             assert entry["exec"] == "handoff" and entry["args"] == args
             assert entry["timeoutSec"] == 5 and entry["cwd"] == "."
-            if phase != "start":
+            if phase in {"before", "after"}:
                 assert entry["matcher"] == "edit|create"
         else:
             (command,) = entry["hooks"]
             assert command["command"] == " ".join(["handoff", *args])
             assert command["timeout"] == (5000 if agent is Agent.gemini else 5)
-            if phase != "start":
+            if phase in {"before", "after"}:
                 assert entry["matcher"] == (
                     "^(write_file|replace)$" if agent is Agent.gemini else "Edit|Write|NotebookEdit"
                 )
@@ -58,8 +62,9 @@ def test_settings_match_the_host_and_guard_can_be_disabled(tmp_path: Path, agent
     assert path.read_bytes() == raw
     assert install(root, state, agent=agent)["installed"]
     assert "--guard" not in path.read_text()
-    assert len(json.loads(path.read_text())["hooks"]) == 2
-    assert len(uninstall(root, state, agent=agent)["removed"]) == 2
+    expected = set(EVENTS[agent]) - {"BeforeTool", "preToolUse"}
+    assert set(json.loads(path.read_text())["hooks"]) == expected
+    assert set(uninstall(root, state, agent=agent)["removed"]) == expected
     assert not path.exists()
     assert not uninstall(root, state, agent=agent)["removed"]
 
@@ -136,7 +141,7 @@ def test_install_recovers_interrupted_ownership_save(
         install(root, state, agent=Agent.gemini)
     monkeypatch.setattr(integration, "_replace", replace)
     assert install(root, state, agent=Agent.gemini)["installed"]
-    assert len(uninstall(root, state, agent=Agent.gemini)["removed"]) == 2
+    assert len(uninstall(root, state, agent=Agent.gemini)["removed"]) == 3
     assert not path.exists()
 
 
@@ -172,7 +177,7 @@ def test_external_edit_during_install_can_be_merged_on_retry(
     assert json.loads(path.read_text()) == {"theme": "second"}
     monkeypatch.setattr(integration, "_replace", replace)
     assert install(root, state, agent=Agent.gemini)["installed"]
-    assert len(uninstall(root, state, agent=Agent.gemini)["removed"]) == 2
+    assert len(uninstall(root, state, agent=Agent.gemini)["removed"]) == 3
     assert json.loads(path.read_text()) == {"theme": "second"}
 
 
@@ -188,7 +193,9 @@ def test_cli_registers_workspace_and_dispatches_native_hooks_without_local_state
     assert installed.exit_code == 0, installed.output
     assert json.loads(installed.output)["installed"]
     removed = runner.invoke(cli, [*args, "uninstall", "gemini"])
-    assert removed.exit_code == 0 and len(json.loads(removed.output)["removed"]) == 3
+    assert removed.exit_code == 0 and set(json.loads(removed.output)["removed"]) == set(
+        EVENTS[Agent.gemini]
+    )
 
     elsewhere = tmp_path / "host worktree with spaces"
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(elsewhere))
