@@ -28,7 +28,7 @@ outside database write transactions; a checkout lock coordinates compound writes
 flowchart TD
     CLI[CLI] --> App[Application operations]
     Web[Local browser] --> App
-    Hook[Advisory Claude hooks] --> App
+    Hook[Agent hooks] --> App
     App --> Domain[Domain policy]
     App --> Capture[Git and file capture]
     App --> History[SQLite history]
@@ -104,13 +104,19 @@ retain evidence through the existing use cases. Closed tasks expose their saved
 final review separately from their runs' current freshness; bounded log reads
 resolve only known run IDs inside local storage.
 
-The hook validates JSON and event fields before initializing application storage.
+Native hooks read the configured decision directories with the same local exclusions
+and version resolution as task preparation. A transient capture provides the rule
+text without opening task history or storing source bytes. Session and context hashes
+in a bounded local cache suppress repeated deliveries. Explicit tasks retain their
+own evidence and are available independently of the native hooks.
+
+The task-based Claude hook validates JSON and event fields before initializing application storage.
 Checking that the event's working directory belongs to the registered checkout
 still requires application setup. CLI syntax errors retain Typer's diagnostics
 but exit with 1, avoiding the host's blocking exit code 2 even before hook dispatch.
 Errors in the shell or Python launcher remain outside this CLI boundary.
 
-The hook CLI starts its four-second application-work budget before constructing
+The task-based Claude hook starts its four-second application-work budget before constructing
 `App`, including checkout lock waits. Deadline cancellation bypasses ordinary
 I/O/error recovery and unwinds transaction cleanup. Delivery recording uses the
 remaining budget after one JSON response is flushed; a late receipt remains

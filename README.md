@@ -1,15 +1,13 @@
 # HandOff
 
-HandOff helps teammates carry project decisions between coding agents. A teammate
-can record “keep leading zeros in customer IDs,” open it for review in Git, and
-have that rule appear in another developer's brief when their agent touches the
-importer. If work expands beyond the planned files, HandOff shows which decisions
-the original brief missed.
+HandOff brings a team’s accepted project decisions into its coding agents. Record
+“keep leading zeros in customer IDs” once in Git. When another teammate’s agent
+edits the importer, it can see the rule and its source in the conversation.
 
-The team shares Markdown decisions and a TOML configuration. Tasks, brief history,
-check approvals, and captured files stay in each developer's checkout-specific
-local storage. Any agent that accepts text can use a brief. Claude Code also has
-an optional hook integration. HandOff runs locally without a model or an API key.
+Use native hooks with Claude Code, Gemini CLI or GitHub Copilot CLI. Any agent
+that accepts text can also use an explicit brief. HandOff runs locally. The team
+shares Markdown decisions and TOML configuration through Git. Tasks, check
+approvals and captured files stay in each developer’s checkout-specific storage.
 
 ![HandOff’s decision library with search, a status filter, and the active task alongside three shared rules](docs/images/handoff.jpg)
 
@@ -73,22 +71,45 @@ Run `handoff decision validate`. Review and commit the decision and
 `.handoff/config.toml` through your usual Git workflow. Each teammate installs
 HandOff, pulls those files, and runs `handoff doctor` in their own checkout.
 
-**2. Give an agent a brief.** Start one task in your checkout. Name the files
-you plan to change and run `prepare` to print the relevant decisions.
+**2. Connect your usual agent.** In the project checkout, install the integration
+for your agent, then start a new session there. For example, if you use Claude Code:
+
+```sh
+handoff agent install claude
+```
+
+Use `gemini` or `copilot` for the other CLIs. Keep `handoff` on the agent’s PATH.
+Global rules appear at session start. File-specific rules appear when a supported
+edit tool touches a matching path. For example, editing the customer importer
+surfaces its rule, while editing an unrelated README can proceed quietly. Shell
+commands and free-form prompts are outside this file matching.
+
+| Agent | When the agent sees a file rule | With `--guard`, before editing the accepted decision document itself |
+| --- | --- | --- |
+| Claude Code | Before the edit | Requests confirmation through Claude’s permission flow |
+| Gemini CLI | After a successful edit | Displays the question and rule preview in the terminal |
+| GitHub Copilot CLI | After a successful edit | Requests confirmation in an interactive CLI session |
+
+Use `handoff agent install claude --guard` to enable the extra review, substituting
+your provider name. Host permission settings govern how a request is handled.
+Uninstall with `handoff agent uninstall claude`. Claude uses local settings.
+Gemini and Copilot use project settings that teammates can review and share in Git.
+The hooks read accepted decisions and cache hashes to suppress repeated guidance.
+Prompts, transcripts and edited source text stay out of the hook cache.
+
+**3. Track a task when you need a handover.** For a baseline, portable brief or
+review history, start a task before editing. This is optional for native hooks.
 
 ```sh
 handoff task start "Update the customer importer" --path customer_app/importer.py
 handoff prepare
 ```
 
-Paste the output into your coding agent, or use `handoff prepare --export FILE`
-to save a new Markdown file outside the project. Add a newly relevant file
-with `handoff prepare --path FILE`. For automatic advisory guidance in Claude
-Code, run `handoff init --claude` in each checkout. Keep its generated
-`.claude/settings.local.json` out of version control. To remove owned hooks, run
-`handoff uninstall` before removing the installed tool.
+Paste the brief into any agent, or use `handoff prepare --export FILE` to save it
+outside the project. Existing task-based Claude installs (`handoff init --claude`)
+can switch to native hooks by running `handoff uninstall` first.
 
-**3. Review and hand over the change.** Run `handoff review` to compare the
+Run `handoff review` to compare the
 working tree with the task's starting files, including changes already committed
 during the task. For the full review record, run `handoff --json review` or pipe
 `handoff review` to another tool. Run any configured check you have inspected
