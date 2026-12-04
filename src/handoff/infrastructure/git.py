@@ -80,6 +80,20 @@ class Checkout:
             raise UnsupportedInput("Unsupported Git index entry.") from exc
 
 
+def _invalid_windows_component(part: str) -> bool:
+    # isreserved accepts full paths and skips their drive and separators.
+    if ":" in part or "\\" in part:
+        return True
+    if hasattr(os.path, "isreserved"):
+        return os.path.isreserved(part)
+    # Python 3.12's pathlib predicate only checks device names.
+    return (
+        any(ord(c) < 32 or c in '<>"|?*' for c in part)
+        or part.endswith((".", " "))
+        or PureWindowsPath(part).is_reserved()
+    )
+
+
 def safe_path(root: Path, relative: str) -> Path:
     """Return a project-relative path after rejecting escapes and symlink components.
 
@@ -91,11 +105,7 @@ def safe_path(root: Path, relative: str) -> Path:
         raise UnsupportedInput("An input path escapes the registered checkout.", {"path": relative})
     candidate = root
     for part in p.parts:
-        if os.name == "nt" and (
-            any(ord(c) < 32 or c in '<>:"\\|?*' for c in part)
-            or part.endswith((".", " "))
-            or PureWindowsPath(part).is_reserved()
-        ):
+        if os.name == "nt" and _invalid_windows_component(part):
             raise UnsupportedInput(
                 "This input path cannot be represented on Windows.", {"path": relative}
             )
