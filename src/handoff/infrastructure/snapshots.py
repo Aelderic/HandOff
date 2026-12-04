@@ -38,6 +38,7 @@ DEFAULT_EXCLUSIONS = [
     ".env.*",
     ".claude/settings.local.json",
     "**/.claude/settings.local.json",
+    "**/.gemini/settings.json",
     "**/.env",
     "**/.env.*",
     ".aws/**",
