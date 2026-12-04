@@ -214,3 +214,27 @@ def test_cli_registers_workspace_and_dispatches_native_hooks_without_local_state
         assert result.exit_code == 0, result.output
         hook.assert_called_with("claude", "before", root.resolve(), guard=True, state_dir=state)
     assert not elsewhere.exists()
+
+
+def test_codex_keeps_independent_inline_toml_hooks_and_merges_missing_events(
+    tmp_path: Path,
+) -> None:
+    root, state = tmp_path / "project", tmp_path / "state"
+    inline = root / ".codex/config.toml"
+    inline.parent.mkdir(parents=True)
+    original = b"""# Team-maintained configuration.
+[[hooks.SessionStart]]
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "handoff agent hook codex start"
+timeout = 5
+"""
+    inline.write_bytes(original)
+    assert set(install(root, state, agent=Agent.codex)["added"]) == {"PreToolUse", "PostCompact"}
+    path = root / SETTINGS_PATHS[Agent.codex]
+    assert "SessionStart" not in json.loads(path.read_text())["hooks"]
+    assert set(uninstall(root, state, agent=Agent.codex)["removed"]) == {
+        "PreToolUse",
+        "PostCompact",
+    }
+    assert not path.exists() and inline.read_bytes() == original

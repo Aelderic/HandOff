@@ -8,6 +8,7 @@ import os
 import stat
 import tempfile
 import time
+import tomllib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -126,14 +127,49 @@ def owns_agent_hooks(root: Path, state_dir: Path, agent: Agent) -> bool:
     return bool(manifest.get("owned"))
 
 
+def _hook_groups(settings: dict[str, Any]) -> dict[str, Any]:
+    hooks = settings.get("hooks", {})
+    if not isinstance(hooks, dict):
+        raise SaveConflict("Existing hooks must be an object.")
+    return hooks
+
+
+def _codex_inline_hooks(root: Path) -> dict[str, Any]:
+    path = safe_path(root, ".codex/config.toml")
+    raw = _contents(path)
+    if raw is None:
+        return {}
+    try:
+        return _hook_groups(tomllib.loads(raw.decode("utf-8")))
+    except (ValueError, UnicodeError) as exc:
+        raise SaveConflict(
+            "Repair invalid TOML in .codex/config.toml before configuring hooks."
+        ) from exc
+
+
+def _hook_sources(root: Path, agent: Agent) -> list[dict[str, Any]]:
+    settings, _ = _read_json(safe_path(root, SETTINGS_PATHS[agent]))
+    sources = [_hook_groups(settings)]
+    if agent is Agent.codex:
+        sources.append(_codex_inline_hooks(root))
+    return sources
+
+
+def _contains(hooks: dict[str, Any], event: str, entry: dict[str, Any]) -> bool:
+    groups = hooks.get(event, [])
+    if not isinstance(groups, list):
+        raise SaveConflict(f"Existing {event} hooks must be an array.")
+    return entry in groups
+
+
 def has_agent_hooks(root: Path, agent: Agent) -> bool:
     """Shared hooks can remain after an uninstall removes all locally owned entries."""
-    settings, _ = _read_json(safe_path(root, SETTINGS_PATHS[agent]))
-    hooks = settings.get("hooks", {})
+    sources = _hook_sources(root, agent)
     return any(
-        entry in hooks.get(event, [])
+        _contains(hooks, event, entry)
         for guarded in (False, True)
         for event, entry in native_entries(agent, guarded).items()
+        for hooks in sources
     )
 
 
@@ -304,9 +340,17 @@ def _change(
     manifest_path = _manifest_path(state_dir, agent)
     settings, raw = _read_json(settings_path)
     manifest, manifest_raw = _manifest(manifest_path, raw)
-    hooks = settings.get("hooks", {})
-    if not isinstance(hooks, dict):
-        raise SaveConflict("Existing hooks must be an object.")
+    hooks = _hook_groups(settings)
+    if desired is not None and agent is not None:
+        _check_guard_mode(agent, hooks, desired, manifest.get("owned", []))
+    if desired is not None and agent is Agent.codex:
+        # Codex combines inline TOML and JSON declarations. Reuse independent
+        # inline entries without copying or claiming the user's TOML settings.
+        inline = _codex_inline_hooks(root)
+        _check_guard_mode(agent, inline, desired, [])
+        desired = {
+            event: entry for event, entry in desired.items() if not _contains(inline, event, entry)
+        }
     if desired is not None and agent in (None, Agent.claude):
         _check_claude_mode(root, state_dir, agent, hooks, raw)
     if (
@@ -329,8 +373,6 @@ def _change(
             "events": list(hooks) if not manifest.get("owned") else [],
         }
     previous_bytes = _encode(settings)
-    if desired is not None and agent is not None:
-        _check_guard_mode(agent, hooks, desired, manifest.get("owned", []))
     retained, added, removed, manual = _merge(
         hooks, desired or {}, manifest.get("owned", []), original["events"]
     )
