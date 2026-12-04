@@ -2,6 +2,8 @@
 
 import io
 import json
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +90,11 @@ def invoke(
             "claude",
             "before",
             {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": RULE}},
+        ),
+        (
+            "codex",
+            "start",
+            {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": RULE}},
         ),
         ("gemini", "start", {"hookSpecificOutput": {"additionalContext": RULE}}),
         ("gemini", "after", {"hookSpecificOutput": {"additionalContext": RULE}}),
@@ -307,3 +314,126 @@ def test_guard_skips_decision_lookup_before_an_ordinary_code_edit(
     )
     payload = event(provider, "before", checkout, "src/model.py")
     assert invoke(provider, "before", checkout, payload, guard=True) == {}
+
+
+def codex_patch(cwd: Path, command: str) -> dict[str, Any]:
+    return {
+        "session_id": "codex-private",
+        "transcript_path": None,
+        "turn_id": "turn-1",
+        "tool_use_id": "call-1",
+        "cwd": str(cwd),
+        "hook_event_name": "PreToolUse",
+        "tool_name": "apply_patch",
+        "tool_input": {"command": command},
+    }
+
+
+def test_codex_patch_uses_all_local_headers_in_one_lookup(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, private_cache: Path
+) -> None:
+    subprocess.run(["git", "init", "--quiet", str(checkout)], check=True)
+    cwd = checkout / "nested"
+    cwd.mkdir()
+    source = checkout / "decisions" / "ids.md"
+    command = "\r\n".join(
+        (
+            "*** Begin Patch",
+            "*** Add File: café report.py",
+            "+private replacement\u2028*** Delete File: fake.md",
+            "+*** Update File: also-fake.md",
+            "*** Update File: old.py",
+            "*** Move to: moved.py",
+            "@@",
+            " *** Delete File: this-is-context.md",
+            "-private old content",
+            "+private new content",
+            "*** End of File",
+            f"*** Delete File: {source}",
+            f"*** Delete File: {checkout.parent / 'external.md'}",
+            "*** Delete File: wildcard?.md",
+            "*** End Patch",
+        )
+    )
+    calls = []
+
+    def lookup(root: Path, paths: tuple[str, ...], **kwargs: Any) -> Guidance:
+        calls.append(paths)
+        return Guidance(RULE, QUESTION)
+
+    monkeypatch.setattr(native_hooks, "lookup_guidance", lookup)
+    payload = codex_patch(cwd, command)
+    expected = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": RULE}}
+    assert invoke("codex", "before", checkout, payload) == expected
+    assert calls == [
+        ("nested/café report.py", "nested/old.py", "nested/moved.py", "decisions/ids.md")
+    ]
+    for _ in range(2):
+        assert invoke("codex", "before", checkout, payload, guard=True) == {
+            "systemMessage": QUESTION
+        }
+    compact = {**payload, "hook_event_name": "PostCompact", "trigger": "auto"}
+    assert invoke("codex", "compact", checkout, compact) == {}
+    assert len(calls) == 3
+    assert invoke("codex", "before", checkout, payload, guard=True) == {
+        **expected,
+        "systemMessage": QUESTION,
+    }
+    saved = (private_cache / "hooks" / "receipts.sqlite3").read_bytes()
+    assert b"private replacement" not in saved and b"decisions/ids.md" not in saved
+
+
+def test_codex_does_not_infer_targets_from_shell_content_or_remote_patches(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        native_hooks, "lookup_guidance", lambda *args, **kwargs: pytest.fail("unexpected lookup")
+    )
+    patch = "*** Begin Patch\n*** Delete File: decisions/ids.md\n*** End Patch"
+    for tool in ("Bash", "shell_command", "Edit", "mcp__files__apply_patch"):
+        assert (
+            invoke(
+                "codex",
+                "before",
+                checkout,
+                {**codex_patch(checkout, patch), "tool_name": tool},
+                guard=True,
+            )
+            == {}
+        )
+    assert (
+        invoke(
+            "codex",
+            "before",
+            checkout,
+            {**codex_patch(checkout, patch), "tool_target_is_remote": True},
+        )
+        == {}
+    )
+    many_paths = "\n".join(f"*** Delete File: files/{n}.md" for n in range(257))
+    for command in (
+        "apply_patch <<'PATCH'\n" + patch + "\nPATCH",
+        patch.replace("*** End Patch", "truncated"),
+        patch.replace("decisions/ids.md", "../outside.md"),
+        patch.replace("*** Delete File:", "*** Move to:"),
+        patch.replace("*** Delete File:", "*** Environment ID: remote\n*** Delete File:"),
+        f"*** Begin Patch\n{many_paths}\n*** End Patch",
+    ):
+        assert invoke("codex", "before", checkout, codex_patch(checkout, command), guard=True) == {}
+
+
+def test_codex_started_in_subdirectory_guards_sibling_decision(checkout: Path) -> None:
+    example = Path(__file__).resolve().parents[2] / "examples/customer-project"
+    shutil.copytree(example, checkout, dirs_exist_ok=True)
+    subprocess.run(["git", "init", "--quiet", str(checkout)], check=True)
+    cwd = checkout / "customer_app"
+    payload = codex_patch(
+        cwd,
+        "*** Begin Patch\n*** Delete File: ../docs/decisions/customer-identifiers.md\n*** End Patch",
+    )
+    result = invoke("codex", "before", cwd, payload, guard=True)
+    assert "docs/decisions/customer-identifiers.md" in result["systemMessage"]
+    assert (
+        "Keep customer identifiers as strings." in result["hookSpecificOutput"]["additionalContext"]
+    )
+    assert (checkout / "docs/decisions/customer-identifiers.md").is_file()
