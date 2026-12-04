@@ -68,7 +68,7 @@ def test_overflow_receipts_allow_later_full_wording(deliver: Callable[[Guidance]
     longer = replace(original, wording="Keep the original value in exported reports. " * 4)
     other = Rule("b", "decisions/b.md", "Retain customer identifiers in reports. " * 4)
     # Each rule fits alone. Together they can only be referenced.
-    oversized = Guidance((longer, other), budget=275)
+    oversized = Guidance((longer, other), budget=230)
     assert original.wording in deliver(Guidance((original,)))
     notice = deliver(oversized)
     assert notice and longer.wording not in notice and other.wording not in notice
@@ -81,6 +81,24 @@ def test_overflow_receipts_allow_later_full_wording(deliver: Callable[[Guidance]
     remaining = deliver(oversized)
     assert other.wording in remaining and longer.wording not in remaining
     assert deliver(oversized) == ""
+
+
+def test_mixed_reply_stays_quiet_until_the_deferred_match_changes(
+    deliver: Callable[[Guidance], str],
+) -> None:
+    short = Rule("b", "decisions/b.md", "Retain customer identifiers in reports. " * 4)
+    long = Rule("a", "decisions/a.md", "Keep the original value in exported reports. " * 4)
+    guidance = Guidance((long, short), budget=275)
+    first = deliver(guidance)
+    assert short.wording in first and "handoff decision show a" in first
+    assert long.wording not in first
+    assert deliver(guidance) == ""
+    assert deliver(replace(guidance, rules=(short,))) == ""
+    assert long.wording in deliver(replace(guidance, rules=(long,)))
+    assert deliver(guidance) == ""
+    revision = replace(long, wording="Keep leading zeroes.")
+    changed = deliver(replace(guidance, rules=(revision, short)))
+    assert revision.wording in changed and short.wording not in changed
 
 
 def test_legacy_cache_and_failed_replacement_preserve_delivery(

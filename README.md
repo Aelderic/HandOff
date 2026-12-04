@@ -1,21 +1,21 @@
 # HandOff
 
-HandOff brings a team’s Git-tracked decisions to the coding agent editing the affected files. It
-works locally with Claude Code, Codex CLI, Gemini CLI and GitHub Copilot CLI.
+HandOff shares file-specific engineering decisions across Claude Code, Codex CLI, Gemini CLI,
+and GitHub Copilot CLI. Write a rule in Markdown, review it in a pull request, and the next
+developer's agent can pick it up when it edits the affected file.
 
-Suppose `00123` and `123` belong to different customers. You record that detail in the pull request
-that fixes the importer. A week later, a teammate using a different agent pulls your change and
-refactors the same file. Their agent receives “Keep customer identifiers as strings” and the path to
-the decision, without anyone finding the old PR or pasting a chat transcript.
+Suppose `00123` and `123` identify different customers. You fix the importer with Claude and
+commit a rule to preserve leading zeros. A teammate pulls your change and refactors the importer
+with Codex. Their hook supplies the exact rule and its source during the edit.
 
-[Install](#install) · [Quickstart](#quickstart) · [Agent support](#agent-support) · [Run the demo](#run-the-demo)
+[Install](#install) · [Quickstart](#quickstart) · [Agent support](#agent-support) · [Context and privacy](#context-and-privacy) · [Try the demo](#try-the-demo)
 
-![HandOff’s decision library showing reviewed rules alongside an active task](docs/images/handoff.jpg)
+![HandOff’s local decision library with a reviewed rule and the active task](docs/images/handoff.jpg)
 
 ## Install
 
-Use Git and uv on macOS, Linux or Windows. This installs the CLI and browser interface from the
-default branch. [Install uv](https://docs.astral.sh/uv/getting-started/installation/)
+Install the CLI and browser interface with Git and uv on macOS, Linux, or Windows (PowerShell).
+[Install uv](https://docs.astral.sh/uv/getting-started/installation/)
 
 ```sh
 uv tool install --python 3.12 'handoff-local[gui] @ git+https://github.com/Aelderic/handoff'
@@ -25,38 +25,37 @@ uv tool update-shell
 Open a fresh terminal and run `handoff --version`.
 
 <details>
-<summary>Install from a clone or source ZIP, update, or uninstall</summary>
+<summary>Source installs, updates, and removal</summary>
 
-Choose the command for your platform and run it from the HandOff folder containing `pyproject.toml`.
+For a source install, run from the directory containing `pyproject.toml`.
 
-- **macOS and Linux** — Run `sh install.sh`. The installer obtains uv and Python 3.12 if needed.
-- **Windows (PowerShell)** — If needed, run `winget install --id=astral-sh.uv -e` and reopen
-  PowerShell. Run `uv tool install --python 3.12 '.[gui]'` and `uv tool update-shell`.
+- **macOS and Linux** — Run `sh install.sh`. The installer can obtain uv and Python 3.12.
+- **Windows (PowerShell)** — With uv installed, run `uv tool install --python 3.12 '.[gui]'` and
+  `uv tool update-shell`.
 - **CLI only** — Run `uv tool install --python 3.12 .` on any supported platform.
 
-For a GitHub install, update with `uv tool upgrade handoff-local`. For a source install, pull or
-download the updated source and rerun the installer or the uv install command with
-`--reinstall-package handoff-local`. Remove the tool with `uv tool uninstall handoff-local`.
+Update a GitHub install with `uv tool upgrade handoff-local`. For a source install, get the
+latest source and rerun `sh install.sh` or add `--reinstall-package handoff-local` to the uv
+install command. Remove either install with `uv tool uninstall handoff-local`.
 
 </details>
 
 ## Quickstart
 
-**1. Connect your agent.** In your **team’s Git repository**, initialize HandOff and install your
-agent’s hook. Choose `claude`, `codex`, `gemini` or `copilot`.
+**1. Connect your agent.** In your team's Git repository, choose `claude`, `codex`, `gemini`,
+or `copilot`.
 
 ```sh
 handoff init
 handoff agent install claude
 ```
 
-Keep `handoff` on the agent’s PATH and start a new session. For Codex, install from the main
-worktree, open the trusted project, review and trust the commands in `/hooks`, then start the new
+Keep `handoff` on your agent's PATH and start a new session. For Codex, install from the main
+worktree, review and trust the commands in `/hooks` in the trusted project, then start the
 session. [Codex hook settings](https://learn.chatgpt.com/docs/hooks)
 
-**2. Record one decision.** Ask your agent, “Draft a HandOff decision to preserve leading zeros in
-customer IDs. Scope it to the importer.” Save the reviewed record in
-`docs/decisions/customer-identifiers.md`, adapting `applies_to` to your project.
+**2. Write one decision.** Save this as `docs/decisions/customer-identifiers.md` and adapt
+`applies_to` to your project. Put the rule under `## Decision` and any rationale in a later section.
 
 ```markdown
 ---
@@ -70,57 +69,80 @@ applies_to: ["customer_app/importer.py"]
 
 ## Decision
 
-Keep customer identifiers as strings, including leading zeros.
+Keep customer identifiers as strings. Preserve leading zeros.
 ```
 
-**3. Share it through Git.** Mark the agreed rule `accepted`, run `handoff decision validate`, and
-include the Markdown and `.handoff/config.toml` in your PR. After a teammate enables their hook and
-pulls, their next matching edit can pick up the accepted wording in an existing session. Private
-drafts and proposed records stay out of hook guidance.
+**3. Preview and share it.** Check which decision a fresh hook would send for the importer.
+
+```sh
+handoff decision validate
+handoff agent preview --provider claude --path customer_app/importer.py
+```
+
+With this record saved using LF line endings, the terminal shows the rule and its cost.
+
+```text
+Fresh hook context · 157 of 2,048 UTF-8 bytes
+  customer-identifiers  [full]
+    docs/decisions/customer-identifiers.md · 139 bytes for the full rule
+```
+
+Commit the reviewed Markdown and `.handoff/config.toml`. A teammate with the hook enabled can
+pull the change and receive the rule on their next matching edit, even in an existing session.
 
 ## Agent support
 
-Project-wide rules arrive at session start. File-specific rules match paths reported by native edit
-tools. Shell commands and free-form prompts fall outside this matching.
+Project-wide rules are eligible at session start. File matching uses paths reported by native
+edit tools. Shell commands and chat prompts fall outside this matching.
 
-HandOff makes no model calls of its own. Native hooks send each rule’s `## Decision` wording,
-file scope and source. Revisiting a file skips guidance already delivered in that context. After
-compaction, the agent can receive the rule again. Automatic native guidance defaults to 2,048
-UTF-8 bytes per response. Longer rules are referenced by source when the paths fit. Set
-`max_hook_utf8_bytes` under `[brief]` in
-`.handoff/config.toml` to tune it. The overall `max_utf8_bytes` ceiling still applies.
-In a ten-event replay, HandOff’s added text fell from 525 to 191 tokens with `o200k_base`.
-[Measurement and limits](docs/evaluation.md#native-hook-context)
-
-| Agent | When the model receives a file rule | Optional `--guard` on the decision document |
+| Agent | When file guidance reaches the model | Optional guard for edits to a decision document |
 | --- | --- | --- |
-| Claude Code | With the edit result, for its next step | Requests confirmation through Claude’s permission flow |
-| Codex CLI | Following a native `apply_patch`, for its next step | Shows a review reminder |
-| Gemini CLI | After a successful edit | Shows a question and rule preview |
-| GitHub Copilot CLI | After a successful edit | Requests confirmation in an interactive session |
+| Claude Code | With the native edit result, for the next step | Requests confirmation through Claude’s permission flow |
+| Codex CLI | After a native `apply_patch`, for the next step | Displays a review reminder |
+| Gemini CLI | After a successful native file edit | Displays a question and a preview |
+| GitHub Copilot CLI | After a successful native file edit | Requests confirmation in interactive sessions |
 
-Enable the guard with `handoff agent install claude --guard`, substituting your provider. Uninstall
-with `handoff agent uninstall claude`. Claude uses local settings. The other providers use shareable
-project settings. Use advisory mode for unattended Copilot sessions, which can deny a guarded edit.
-To switch from the older `handoff init --claude` integration, run `handoff uninstall` first.
+Enable the guard with `handoff agent install claude --guard` or remove the hook with
+`handoff agent uninstall claude`, substituting your provider. Use advisory mode for unattended
+Copilot sessions. Claude uses local settings. The other agents use shareable project settings.
+Migrating from `handoff init --claude`? Run `handoff uninstall` before installing the native hook.
 
-In ChatGPT with GitHub connected, ask for the committed decisions that apply to your change.
-Availability depends on your plan and workspace. A prepared brief works with any agent that accepts
-text. [GitHub in ChatGPT](https://help.openai.com/en/articles/11145903-connecting-github-to-chatgpt)
+A connected ChatGPT workspace can read committed decisions through GitHub. For other agents,
+export a task brief as text. [GitHub in ChatGPT](https://help.openai.com/en/articles/11145903-connecting-github-to-chatgpt)
+
+## Context and privacy
+
+HandOff selects decisions locally without calling a model. Your coding agent sends the delivered
+text in its own model requests. Native hooks default to **2,048 UTF-8 bytes per response**.
+They send complete rules that fit, reference others as space allows, and skip wording already
+delivered in the same context. After compaction, matching rules can arrive again.
+
+```sh
+handoff agent preview --provider claude --path customer_app/importer.py --show-context
+handoff decision show customer-identifiers --provider claude
+```
+
+Use `--show-context` to pipe the exact preview to a tokenizer. Use `decision show` to read one
+approved section. In a ten-event replay, HandOff added **191 tokens across five events** with
+`o200k_base`. Configure `[brief].max_hook_utf8_bytes` within the overall `max_utf8_bytes` limit
+in `.handoff/config.toml`. [Measurements and limits](docs/evaluation.md#native-hook-context)
+
+Git shares decisions and project configuration. Hooks read the configured decision directories.
+Starting a task can also capture source files in private, per-checkout storage alongside task
+history, drafts, and check approvals. Use `handoff doctor` to locate that storage. Add sensitive
+paths to `exclude_patterns` in its `capture-policy.json` before starting a task.
 
 ## Where HandOff fits
 
-| If your team wants to share… | Use |
-| --- | --- |
-| Build commands, test commands and standing instructions | `AGENTS.md`. Both Codex and Claude Code can read it. [Codex instructions](https://learn.chatgpt.com/docs/agent-configuration/agents-md) · [Claude Code instructions](https://code.claude.com/docs/en/memory#agentsmd) |
-| Architecture notes, terminology and open questions | `CONTEXT.md`. Link the document where readers and agents can find it. |
-| A reviewed rule about how specific code must behave | A HandOff decision. Give it a file scope, revise or replace it through Git, and optionally connect a regression check. |
+Keep standing instructions in `AGENTS.md` or `CLAUDE.md` and background material in `CONTEXT.md`.
+Use a HandOff decision for a reviewed rule that should reach the agent editing a particular
+file. You can also attach a regression check to the rule.
 
-## Run the demo
+## Try the demo
 
-The demo creates two clones and a Git remote on your machine. A reporting task grows to include the
-importer. HandOff identifies the rule missing from the initial brief, runs a check that catches
-`00123` becoming `123`, and marks the passing result historical when the code changes again.
+Follow the customer identifier rule through two temporary Git clones on your machine. The demo
+shows the rule missing from a task's initial brief, the regression check catching the lost
+leading zeros, and the passing result after the fix. It runs without an AI account.
 
 ```sh
 git clone https://github.com/Aelderic/handoff.git
@@ -128,42 +150,27 @@ cd handoff
 uv run --locked --all-extras python scripts/demo.py
 ```
 
-The output includes both checkout paths and the check results. The two-clone tests also exercise a
-decision going to Codex and a revision coming back to Claude.
-[Example project](examples/customer-project/) · [Reproduce the results](docs/evaluation.md)
+[Example project](examples/customer-project/) · [Two-clone walkthrough](docs/evaluation.md#two-clone-demo)
 
-## Task briefs and reviews
+<details>
+<summary>Use a task brief, review changes, or run a check</summary>
 
-Native hooks work without a HandOff task. Start one when you want a portable brief or a review
-against the files as they were before editing.
+Start an optional task for a portable brief or a review against the files before editing.
 
 ```sh
 handoff task start "Update the customer importer" --path customer_app/importer.py
 handoff prepare
-# Work in your usual editor or agent.
+# Make the change in your editor or coding agent.
 handoff review
 handoff task close
 ```
 
-Use `handoff prepare --export FILE` to save the brief outside the project or `handoff --json review`
-for the full record. Run `handoff ui` for the decision library, task review and **Copy brief**. The
-browser session uses a private local link printed in your terminal. Stop it with Ctrl-C.
+Use `handoff ui` to browse decisions and copy a brief via a private local link.
+`handoff prepare --export FILE` saves the brief outside the project.
 
-<details>
-<summary>Check execution, capture limits and private storage</summary>
-
-- **Checks** run configured Python `unittest` methods against captured files with your user’s
-  permissions. Inspect the recipe and tests before trusting them. The bundled example uses
-  `handoff check inspect preserve-leading-zeros`, then `handoff check trust preserve-leading-zeros`
-  and `handoff check run preserve-leading-zeros` during an active task.
-  [Example configuration](examples/customer-project/.handoff/config.toml)
-- **Capture** includes tracked and nonignored untracked regular files, up to 2 MiB per file, 50 MiB
-  total and 5,000 files by default. Use `handoff doctor` to see the checkout’s storage location,
-  capture policy and hook configuration. Add sensitive project paths to `exclude_patterns` in the
-  local storage directory’s `capture-policy.json`.
-- **Sharing** happens through decision Markdown and project configuration in Git. Local file
-  captures may contain source code. Task history and check approvals stay in per-checkout storage.
-  Briefs record their decision versions and cap output at 8,000 UTF-8 bytes.
+Checks run Python `unittest` methods with your user permissions. Use `handoff check inspect ID`
+to inspect the recipe and read the test before granting trust. During a task, use
+`handoff check trust ID` and `handoff check run ID`. [Example configuration](examples/customer-project/.handoff/config.toml)
 
 </details>
 

@@ -90,21 +90,50 @@ def test_preview_respects_checkout_exclusions_and_inline_budget(checkout: Path) 
 def test_rendering_counts_all_utf8_bytes_and_can_deliver_a_narrower_match_in_full() -> None:
     first = Rule("first", "decisions/one.md", "\r\nKeep café IDs.\r\n")
     second = Rule("second", "decisions/two.md", "Preserve the local name.\n" * 10)
-    full_text, complete = Guidance().render((first, second))
-    assert complete and first.wording in full_text and second.wording in full_text
-    limit = len(full_text.encode("utf-8"))
-    assert Guidance(budget=limit).render((first, second)) == (full_text, True)
+    rules = (second, first)
+    full = Guidance().render(rules)
+    assert full.included_ids == {"first", "second"} and not full.referenced_ids
+    assert first.wording in full.text and second.wording in full.text
+    limit = len(full.text.encode("utf-8"))
+    assert Guidance(budget=limit).render(rules) == full
 
-    guidance = Guidance((first, second), budget=limit - 1)
-    references, complete = guidance.render(guidance.rules)
-    assert not complete and first.path in references and second.path in references
-    assert len(references.encode("utf-8")) <= guidance.budget and "café" not in references
-    text, complete = guidance.render((first,))
-    assert complete and first.wording in text and second.path not in text
+    command = "handoff decision show second --provider codex"
+    exact = f"HandOff decisions\n{first.block}\n{command}"
+    limit = len(exact.encode("utf-8"))
+    mixed = Guidance(budget=limit, provider="codex").render(rules)
+    assert mixed.text == exact and mixed.included_ids == {"first"}
+    assert mixed.referenced_ids == {"second"} and not mixed.omitted_ids
+    smaller = Guidance(budget=limit - 1, provider="codex").render(rules)
+    assert smaller.referenced_ids == {"first", "second"} and not smaller.included_ids
+    assert len(smaller.text.encode("utf-8")) <= limit - 1
 
-    hint, complete = Guidance(budget=40).render((first, second))
-    assert not complete and "handoff ui" in hint and len(hint.encode("utf-8")) <= 40
-    assert Guidance(budget=1).render((first, second)) == ("", False)
+    for budget in (40, 10, 1):
+        hint = Guidance(budget=budget).render(rules)
+        assert hint.omitted_ids == {"first", "second"} and len(hint.text.encode()) <= budget
+        assert ("handoff ui" in hint.text) == (budget >= 10)
+
+
+@pytest.mark.parametrize(
+    ("provider", "edit", "command"),
+    [
+        (None, False, "handoff agent preview"),
+        ("codex", True, "handoff agent preview --provider codex --path FILE"),
+    ],
+)
+def test_oversized_index_inlines_what_fits_and_identifies_how_to_find_all_matches(
+    provider: str | None,
+    edit: bool,
+    command: str,
+) -> None:
+    rules = (Rule("short", "d/a.md", "Keep IDs."),) + tuple(
+        Rule(f"very-long-record-{i}", f"decisions/long-record-{i}.md", "A long rule. " * 20)
+        for i in range(12)
+    )
+    result = Guidance(budget=120, provider=provider, has_edit_paths=edit).render(rules)
+    assert result.included_ids == {"short"} and rules[0].wording in result.text
+    assert result.omitted_ids == {r.id for r in rules[1:]} and not result.referenced_ids
+    assert "13 matched" in result.text and f"`{command}`" in result.text
+    assert len(result.text.encode()) <= 120
 
 
 def test_native_hook_has_its_own_allowance_within_the_project_ceiling(checkout: Path) -> None:

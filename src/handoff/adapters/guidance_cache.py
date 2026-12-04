@@ -21,6 +21,16 @@ def _digest(value: str) -> bytes:
     return hashlib.sha256(value.encode("utf-8")).digest()
 
 
+def _overflow_version(
+    guidance: Guidance, versions: dict[str, tuple[bytes, bytes]], known: dict[bytes, bytes]
+) -> bytes:
+    """Identify the matched revisions, their delivery state and the available budget."""
+    notice = hashlib.sha256(json.dumps([guidance.budget, guidance.provider]).encode())
+    for topic, version in versions.values():
+        notice.update(topic + version + known.get(topic, bytes(32)))
+    return notice.digest()
+
+
 def _pending_context(db: sqlite3.Connection, session: bytes, guidance: Guidance) -> str:
     known = dict(
         db.execute("SELECT topic, version FROM rule_receipts WHERE session = ?", (session,))
@@ -41,32 +51,34 @@ def _pending_context(db: sqlite3.Connection, session: bytes, guidance: Guidance)
             updates.append((session, _CATALOG, generation))
 
     pending = []
-    versions = []
+    versions = {}
     for rule in guidance.rules:
         topic = _digest(rule.id)
         version = _digest(rule.block)
+        versions[rule.id] = topic, version
         if known.get(topic) != version:
             pending.append(rule)
-            versions.append((session, topic, version))
 
-    context, complete = guidance.render(tuple(pending))
-    if context and complete:
-        updates.extend(versions)
-    elif context:
-        # A source reference can repeat quietly but never counts as delivered
-        # wording. A narrower later edit may have room for the actual rule.
-        notice = hashlib.sha256(context.encode("utf-8"))
-        replaces_wording = False
-        for _, topic, version in versions:
-            notice.update(topic)
-            notice.update(version)
-            if topic in known:
-                removed.add(topic)
-                replaces_wording = True
-        if known.get(_OVERFLOW) == notice.digest() and not replaces_wording:
-            context = ""
-        else:
-            updates.append((session, _OVERFLOW, notice.digest()))
+    context = ""
+    repeated = _OVERFLOW in known and known[_OVERFLOW] == _overflow_version(
+        guidance, versions, known
+    )
+    if pending and not repeated:
+        rendered = guidance.render(tuple(pending))
+        context = rendered.text
+        if context:
+            for rule in pending:
+                topic, version = versions[rule.id]
+                if rule.id in rendered.included_ids:
+                    known[topic] = version
+                    updates.append((session, topic, version))
+                elif topic in known:
+                    del known[topic]
+                    removed.add(topic)
+            if rendered.referenced_ids or rendered.omitted_ids:
+                # Only this exact match is quiet. A narrower edit can still have
+                # room for a rule that was referenced or missing in this response.
+                updates.append((session, _OVERFLOW, _overflow_version(guidance, versions, known)))
 
     if removed:
         db.executemany(

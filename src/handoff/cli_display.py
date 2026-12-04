@@ -47,6 +47,21 @@ def agent_setup(result: dict[str, Any]) -> str:
     return f"{removed}\n{_inline(result['next_step'])}" if result.get("next_step") else removed
 
 
+def agent_preview(result: dict[str, Any]) -> str:
+    lines = [
+        f"Fresh hook context · {result['context_utf8_bytes']:,} of "
+        f"{result['budget_utf8_bytes']:,} UTF-8 bytes"
+    ]
+    if not result["decisions"]:
+        lines.append("No matching decisions.")
+    for decision in result["decisions"]:
+        lines.append(
+            f"  {_inline(decision['id'])}  [{decision['delivery']}]\n"
+            f"    {_inline(decision['path'])} · {decision['full_block_utf8_bytes']:,} bytes for the full rule"
+        )
+    return "\n".join(lines)
+
+
 def decisions(records: list[dict[str, Any]]) -> str:
     if not records:
         return "No decisions yet. Check the decision directories in .handoff/config.toml."
