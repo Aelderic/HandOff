@@ -452,6 +452,44 @@ def test_codex_started_in_subdirectory_guards_sibling_decision(checkout: Path) -
     assert (checkout / "docs/decisions/customer-identifiers.md").is_file()
 
 
+def test_codex_delivers_the_delta_and_recovers_matching_rules_after_compaction(
+    checkout: Path,
+) -> None:
+    subprocess.run(["git", "init", "--quiet", str(checkout)], check=True)
+    records = checkout / "docs/decisions"
+    records.mkdir(parents=True)
+    for name, scope, wording in (
+        ("global", "**", "Preserve public APIs."),
+        ("importer", "import.py", "Keep leading zeros."),
+        ("reports", "report.py", "Use UTC timestamps."),
+    ):
+        (records / f"{name}.md").write_text(
+            f"---\nschema_version: 1\nid: {name}\nstatus: accepted\napplies_to: ['{scope}']\n"
+            f"---\n# {name}\n\n## Decision\n\n{wording}\n"
+        )
+
+    def edit(*paths: str) -> str:
+        operations = "\n".join(f"*** Add File: {path}\n+pass" for path in paths)
+        event = codex_patch(checkout, f"*** Begin Patch\n{operations}\n*** End Patch")
+        response = invoke("codex", "before", checkout, event)
+        return response.get("hookSpecificOutput", {}).get("additionalContext", "")
+
+    first = edit("import.py")
+    assert "Preserve public APIs." in first and "Keep leading zeros." in first
+    second = edit("import.py", "report.py")
+    assert "Use UTC timestamps." in second
+    assert "Preserve public APIs." not in second and "Keep leading zeros." not in second
+    assert edit("import.py") == edit("report.py") == ""
+    compact = {
+        "session_id": "codex-private",
+        "cwd": str(checkout),
+        "hook_event_name": "PostCompact",
+        "trigger": "auto",
+    }
+    assert invoke("codex", "compact", checkout, compact) == {}
+    assert edit("import.py") == first
+
+
 @pytest.mark.parametrize("opening", ["", "<<EOF", "<<'EOF'", '<<"EOF"'])
 def test_codex_accepts_padded_patch_boundaries_and_literal_eof_envelopes(
     checkout: Path, opening: str
