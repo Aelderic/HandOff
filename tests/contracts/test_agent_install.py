@@ -1,10 +1,14 @@
 """Checkout-local installation, ownership, and public command contracts."""
 
 import json
+import subprocess
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
+from typer.testing import CliRunner
 
+from handoff.cli import cli
 from handoff.domain.errors import SaveConflict
 from handoff.infrastructure import integration
 from handoff.infrastructure.hook_definitions import SETTINGS_PATHS, Agent
@@ -170,3 +174,30 @@ def test_external_edit_during_install_can_be_merged_on_retry(
     assert install(root, state, agent=Agent.gemini)["installed"]
     assert len(uninstall(root, state, agent=Agent.gemini)["removed"]) == 2
     assert json.loads(path.read_text()) == {"theme": "second"}
+
+
+def test_cli_registers_workspace_and_dispatches_native_hooks_without_local_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, state = tmp_path / "project", tmp_path / "private"
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    runner = CliRunner()
+    args = ["--root", str(root), "--state-dir", str(state), "agent"]
+    installed = runner.invoke(cli, [*args, "install", "gemini", "--guard"])
+    assert installed.exit_code == 0, installed.output
+    assert json.loads(installed.output)["installed"]
+    removed = runner.invoke(cli, [*args, "uninstall", "gemini"])
+    assert removed.exit_code == 0 and len(json.loads(removed.output)["removed"]) == 3
+
+    elsewhere = tmp_path / "host worktree with spaces"
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(elsewhere))
+    monkeypatch.delenv("HANDOFF_STATE_DIR", raising=False)
+    with patch("handoff.adapters.native_hooks.run_native_hook", return_value=0) as hook:
+        result = runner.invoke(cli, ["agent", "hook", "claude", "start"])
+        assert result.exit_code == 0, result.output
+        hook.assert_called_once_with("claude", "start", elsewhere, guard=False, state_dir=None)
+        result = runner.invoke(cli, [*args, "hook", "claude", "before", "--guard"])
+        assert result.exit_code == 0, result.output
+        hook.assert_called_with("claude", "before", root.resolve(), guard=True, state_dir=state)
+    assert not elsewhere.exists()
