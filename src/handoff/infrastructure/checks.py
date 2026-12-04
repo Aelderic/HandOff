@@ -325,20 +325,14 @@ def _input_changes(snapshot: dict[str, Any], project: Path, objects: ObjectReade
     return sorted(changed)
 
 
-def _terminate(process: subprocess.Popen[bytes]) -> None:
-    """Stop this invocation's process group, then wait for its direct child."""
-    if os.name == "posix":
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGTERM)
-    elif process.poll() is None:
-        process.terminate()
+def _terminate_group(process: subprocess.Popen[bytes]) -> None:
+    """Stop a POSIX verifier process group and reap its direct child."""
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGTERM)
     with contextlib.suppress(subprocess.TimeoutExpired):
         process.wait(timeout=0.5)
-    if os.name == "posix":
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
-    elif process.poll() is None:
-        process.kill()
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
     process.wait(timeout=5)
 
 
@@ -370,10 +364,10 @@ def _run_process(
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         shell=False,
-        start_new_session=os.name == "posix",
+        start_new_session=True,
     )
     return _collect_output(
-        process, lambda: _terminate(process), timeout, log, remaining_log, cancel_event
+        process, lambda: _terminate_group(process), timeout, log, remaining_log, cancel_event
     )
 
 

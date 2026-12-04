@@ -18,8 +18,9 @@ if sys.platform == "win32":
         args: list[str], cwd: Path, env: dict[str, str]
     ) -> Iterator[tuple[subprocess.Popen[bytes], Callable[[], None]]]:
         name = "Local\\HandOff-" + uuid.uuid4().hex
-        job = win32job.CreateJobObject(None, name)
+        job = None
         try:
+            job = win32job.CreateJobObject(None, name)
             info = win32job.QueryInformationJobObject(
                 job, win32job.JobObjectExtendedLimitInformation
             )
@@ -58,7 +59,8 @@ if sys.platform == "win32":
         except pywintypes.error as exc:
             raise OSError(f"Could not contain Windows verifier processes: {exc}") from exc
         finally:
-            job.Close()
+            if job is not None:
+                job.Close()
 
 
 if __name__ == "__main__" and sys.platform == "win32":

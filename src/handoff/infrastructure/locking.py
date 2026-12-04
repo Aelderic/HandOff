@@ -15,15 +15,18 @@ if sys.platform == "win32":
 
     def create_lease(path: Path) -> int:
         """Keep a lease open without preventing deletion of its private state directory."""
-        handle = win32file.CreateFile(
-            str(path),
-            win32con.GENERIC_READ | win32con.GENERIC_WRITE,
-            win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE | win32con.FILE_SHARE_DELETE,
-            None,
-            win32con.CREATE_NEW,
-            win32con.FILE_ATTRIBUTE_NORMAL,
-            None,
-        )
+        try:
+            handle = win32file.CreateFile(
+                str(path),
+                win32con.GENERIC_READ | win32con.GENERIC_WRITE,
+                win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE | win32con.FILE_SHARE_DELETE,
+                None,
+                win32con.CREATE_NEW,
+                win32con.FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        except pywintypes.error as exc:
+            raise OSError(str(exc)) from exc
         return msvcrt.open_osfhandle(handle.Detach(), os.O_RDWR | os.O_BINARY)
 
     def try_lock(descriptor: int, *, shared: bool = False) -> None:
@@ -41,7 +44,10 @@ if sys.platform == "win32":
             raise OSError(str(exc)) from exc
 
     def unlock(descriptor: int) -> None:
-        win32file.UnlockFileEx(msvcrt.get_osfhandle(descriptor), 1, 0, pywintypes.OVERLAPPED())
+        try:
+            win32file.UnlockFileEx(msvcrt.get_osfhandle(descriptor), 1, 0, pywintypes.OVERLAPPED())
+        except pywintypes.error as exc:
+            raise OSError(str(exc)) from exc
 
 else:
     import fcntl

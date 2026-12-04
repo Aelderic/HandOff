@@ -388,3 +388,24 @@ def test_verifier_reaps_descendant_after_success(tmp_path: Path) -> None:
             assert win32event.WaitForSingleObject(process, 0) == win32event.WAIT_OBJECT_0
         finally:
             process.Close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows process jobs")
+def test_unavailable_job_reports_execution_error_before_running_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pywintypes
+    import win32job
+
+    def unavailable(*_args):
+        raise pywintypes.error(5, "CreateJobObject", "Access denied")
+
+    monkeypatch.setattr(win32job, "CreateJobObject", unavailable)
+    snapshot, objects = capture(
+        "    def test_ids(self):\n        pathlib.Path(os.environ['HOME'], 'started').touch()\n"
+    )
+    run = tmp_path / "no-job"
+    result = execute(snapshot, objects, run, execution_definition(recipe()))
+    assert result["verdict"] == "execution_error"
+    assert "Could not contain Windows verifier processes" in result["reason"]
+    assert not (run / "home" / "started").exists()
