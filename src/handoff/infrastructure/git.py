@@ -7,10 +7,11 @@ worktrees can use a file there. NUL-separated output preserves unusual filenames
 import os
 import subprocess
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from handoff.domain.errors import UnsupportedInput
-from handoff.infrastructure.common import fingerprint
+from handoff.infrastructure.common import fingerprint, is_link
+from handoff.infrastructure.timeouts import remaining_timeout
 
 
 @dataclass(frozen=True)
@@ -30,7 +31,7 @@ class Checkout:
                 ["git", "-C", str(self.root), *args],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
-                timeout=15,
+                timeout=remaining_timeout(15),
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
@@ -46,10 +47,19 @@ class Checkout:
         branch = self.git("symbolic-ref", "--quiet", "HEAD", check=False).decode().strip() or None
         return {"head": head, "branch": branch}
 
-    def paths(self) -> list[str]:
+    def paths(self, *prefixes: str) -> list[str]:
         """Discover working inputs, retaining tracked names even after deletion."""
         # Include tracked paths and nonignored untracked paths; capture filters them later.
-        raw = self.git("ls-files", "--cached", "--others", "--exclude-standard", "-z")
+        raw = self.git(
+            "--literal-pathspecs",
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            *prefixes,
+        )
         try:
             # NUL separates records; spaces and line breaks belong to filenames.
             paths = sorted({p.decode("utf-8", errors="strict") for p in raw.split(b"\0") if p})
@@ -57,9 +67,9 @@ class Checkout:
             raise UnsupportedInput("The input set contains a filename that is not UTF-8.") from exc
         return paths
 
-    def submodules(self) -> set[str]:
+    def submodules(self, *prefixes: str) -> set[str]:
         """Use index modes so an uninitialized submodule cannot look like a missing file."""
-        raw = self.git("ls-files", "--stage", "-z")
+        raw = self.git("--literal-pathspecs", "ls-files", "--stage", "-z", "--", *prefixes)
         try:
             return {
                 item.split(b"\t", 1)[1].decode("utf-8")
@@ -68,6 +78,20 @@ class Checkout:
             }
         except (UnicodeDecodeError, IndexError) as exc:
             raise UnsupportedInput("Unsupported Git index entry.") from exc
+
+
+def _invalid_windows_component(part: str) -> bool:
+    # isreserved accepts full paths and skips their drive and separators.
+    if ":" in part or "\\" in part:
+        return True
+    if hasattr(os.path, "isreserved"):
+        return os.path.isreserved(part)
+    # Python 3.12's pathlib predicate only checks device names.
+    return (
+        any(ord(c) < 32 or c in '<>"|?*' for c in part)
+        or part.endswith((".", " "))
+        or PureWindowsPath(part).is_reserved()
+    )
 
 
 def safe_path(root: Path, relative: str) -> Path:
@@ -81,41 +105,39 @@ def safe_path(root: Path, relative: str) -> Path:
         raise UnsupportedInput("An input path escapes the registered checkout.", {"path": relative})
     candidate = root
     for part in p.parts:
+        if os.name == "nt" and _invalid_windows_component(part):
+            raise UnsupportedInput(
+                "This input path cannot be represented on Windows.", {"path": relative}
+            )
         candidate = candidate / part
-        if candidate.is_symlink():
+        if is_link(candidate):
             raise UnsupportedInput("Symlinks are unsupported captured inputs.", {"path": relative})
     return candidate
 
 
-def register(path: Path) -> Checkout:
-    """Identify a checkout by local root and Git directory, distinguishing clones/worktrees."""
+def _git_path(path: Path, option: str) -> Path:
+    """Read one Git path per invocation so a newline in its name is unambiguous."""
     try:
         result = subprocess.run(
-            ["git", "-C", str(path), "rev-parse", "--show-toplevel", "--absolute-git-dir"],
+            ["git", "-C", str(path), "rev-parse", option],
             capture_output=True,
             stdin=subprocess.DEVNULL,
-            timeout=15,
+            timeout=remaining_timeout(15),
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except OSError as exc:
         raise UnsupportedInput("Install Git before registering a checkout.") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise UnsupportedInput("Git did not finish inspecting this checkout in time.") from exc
     if result.returncode:
         raise UnsupportedInput("This directory is not a Git checkout. Run git init first.")
-    # Git's root can contain a newline; obtain each output separately in that rare case.
-    root_result = subprocess.run(
-        ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
-        capture_output=True,
-        timeout=15,
-        check=True,
-    )
-    root = Path(os.fsdecode(root_result.stdout.removesuffix(b"\n"))).resolve()
-    git_result = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--absolute-git-dir"],
-        capture_output=True,
-        timeout=15,
-        check=True,
-    )
-    git_dir = Path(os.fsdecode(git_result.stdout.removesuffix(b"\n"))).resolve()
+    return Path(os.fsdecode(result.stdout.removesuffix(b"\n"))).resolve()
+
+
+def register(path: Path) -> Checkout:
+    """Identify a checkout by local root and Git directory, distinguishing clones/worktrees."""
+    root = _git_path(path, "--show-toplevel")
+    git_dir = _git_path(root, "--absolute-git-dir")
     # Local paths distinguish clones and linked worktrees sharing the same remote.
     # Use a shortened hash as the local storage key; it is not a Git commit ID.
     return Checkout(root, git_dir, fingerprint({"root": str(root), "git_dir": str(git_dir)})[:24])

@@ -12,7 +12,7 @@ from typing import Any
 
 from handoff.domain.errors import StorageUnavailable, UnsupportedInput, WorkspaceChanged
 from handoff.domain.paths import compile_patterns
-from handoff.infrastructure.common import atomic_write, digest, fingerprint, now
+from handoff.infrastructure.common import atomic_write, digest, fingerprint, now, open_regular
 from handoff.infrastructure.git import Checkout, safe_path
 
 # Omit generated/dependency files and common private inputs. This list is a capture
@@ -38,6 +38,7 @@ DEFAULT_EXCLUSIONS = [
     ".env.*",
     ".claude/settings.local.json",
     "**/.claude/settings.local.json",
+    "**/.gemini/settings.json",
     "**/.env",
     "**/.env.*",
     ".aws/**",
@@ -127,8 +128,7 @@ def read_regular(root: Path, relative: str, max_bytes: int) -> tuple[bytes, bool
             raise UnsupportedInput(
                 "An input exceeds the file size limit.", {"path": relative, "limit": max_bytes}
             )
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        with os.fdopen(fd, "rb") as stream:
+        with open_regular(path, info) as stream:
             opened = os.fstat(stream.fileno())
             raw = stream.read(max_bytes + 1)
         if len(raw) > max_bytes or not stat.S_ISREG(opened.st_mode):
@@ -136,7 +136,9 @@ def read_regular(root: Path, relative: str, max_bytes: int) -> tuple[bytes, bool
                 "An input changed type or exceeded its size limit.", {"path": relative}
             )
         # The manifest records any execute bit, rather than every local permission bit.
-        return raw, bool(opened.st_mode & 0o111)
+        # Windows derives execute flags from the path extension, which fstat cannot see.
+        mode = info.st_mode if os.name == "nt" else opened.st_mode
+        return raw, bool(mode & 0o111)
     except FileNotFoundError:
         return None
     except OSError as exc:
@@ -167,12 +169,13 @@ def capture_snapshot(
     policy = dict(policy or DEFAULT_POLICY)
     exclusions = compile_patterns(policy["exclude_patterns"])
     unobserved: list[str] = []
+    prefixes = (".handoff/config.toml", *decision_dirs) if kind == "brief_inputs" else ()
 
     def scan() -> list[dict[str, Any]]:
         """Read eligible files, retain their bytes, and return the sorted inventory."""
         # A new ignore rule must not hide changes to an earlier baseline input.
-        paths = set(checkout.paths()) | set(baseline_paths or [])
-        submodules = checkout.submodules()
+        paths = set(checkout.paths(*prefixes)) | set(baseline_paths or [])
+        submodules = checkout.submodules(*prefixes)
         entries: list[dict[str, Any]] = []
         total = 0
         for relative in sorted(paths):

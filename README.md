@@ -1,37 +1,54 @@
 # HandOff
 
-HandOff helps teammates carry project decisions between coding agents. A teammate
-can record “keep leading zeros in customer IDs,” open it for review in Git, and
-have that rule appear in another developer's brief when their agent touches the
-importer. If work expands beyond the planned files, HandOff shows which decisions
-the original brief missed.
+HandOff brings a team’s reviewed decisions into its coding agents when they
+work on the affected files.
 
-The team shares Markdown decisions and a TOML configuration. Tasks, brief history,
-check approvals, and captured files stay in each developer's checkout-specific
-local storage. Any agent that accepts text can use a brief. Claude Code also has
-an optional hook integration. HandOff runs locally without a model or an API key.
+Alice uses Codex CLI. Bob uses Claude Code. They agree that customer IDs like
+`00123` must keep their leading zeros. Alice asks Codex to draft the decision
+and includes it in her usual pull request. After review, Bob pulls the accepted
+record. The next time Claude edits the importer, HandOff supplies the rule and
+its source. Bob can keep working without asking Alice what they decided or
+pasting anything into his session.
+
+HandOff runs locally and delivers decisions through hooks for Claude Code,
+Codex CLI, Gemini CLI and GitHub Copilot CLI. Each developer connects their
+agent in their checkout. Git carries the team’s decision files. HandOff leaves
+chat transcripts and private task history out of that exchange.
 
 ![HandOff’s decision library with search, a status filter, and the active task alongside three shared rules](docs/images/handoff.jpg)
 
+## When to use HandOff, AGENTS.md or CONTEXT.md
+
+| What your teammate needs | Where to put it |
+| --- | --- |
+| “Run `pytest` before submitting a change.” | **`AGENTS.md`** for standing project or directory instructions. Codex and Claude Code can both read it. Claude’s *Project instructions* setting controls how it loads alongside `CLAUDE.md`. [Codex instructions](https://learn.chatgpt.com/docs/agent-configuration/agents-md) · [Claude Code instructions](https://code.claude.com/docs/en/memory#agentsmd) |
+| “How does the import pipeline work, and what are we still deciding?” | **`CONTEXT.md`** for background and open questions. Link it from your instructions or ask your agent to read it. |
+| “Preserve leading zeros whenever the importer changes.” | **HandOff** for a reviewed decision with a file scope. The same record supplies the wording and source to either agent on a matching edit. An accepted replacement takes over once it reaches the checkout. |
+
+For a small project with stable conventions, a shared instruction file may be
+all you need. HandOff pays off when a task changes scope. In the bundled demo,
+a reporting change reaches the importer. HandOff’s optional task review finds
+the rule missing from the original brief, and a trusted check shows that the
+edit turned `00123` into `123`. The reviewer can see which decision and check
+apply without reconstructing the original conversation. [Runnable demo](#try-it-with-two-teammates-checkouts)
+
 ## Install
 
-On **macOS or Linux**, install Git and run these commands in a terminal.
+Install Git and clone HandOff, or download and extract the source ZIP. Run the
+installation command from the directory containing `pyproject.toml`.
 
 ```sh
 git clone https://github.com/Aelderic/handoff.git
 cd handoff
-sh install.sh
 ```
 
-The installer downloads uv and Python 3.12 if needed and installs the CLI and
-browser interface for your user. Open a new terminal if prompted, then run
-`handoff --version`. To update, pull changes in the HandOff source folder and
-rerun the installer. To remove the installed tool, run `uv tool uninstall handoff-local`.
+- **macOS and Linux:** run `sh install.sh`. The script installs uv and Python 3.12 if needed.
+- **Windows (PowerShell):** install uv with `winget install --id=astral-sh.uv -e` if needed. In a new terminal in the source directory, run `uv tool install --python 3.12 '.[gui]'`, then `uv tool update-shell`.
 
-If you already use uv, you can install from the source folder with
-`uv tool install --python 3.12 '.[gui]'`. For a CLI-only install, omit the
-extra and use `uv tool install --python 3.12 .`. Native Windows support would
-require changes to file locking and process management.
+Open a new terminal and run `handoff --version`. For a CLI-only install on any
+platform, use `uv tool install --python 3.12 .`. To update, pull the current source
+and rerun the shell installer or add `--reinstall-package handoff-local` to the uv
+install command. To remove the tool, run `uv tool uninstall handoff-local`.
 
 ## Try it with two teammates' checkouts
 
@@ -42,11 +59,10 @@ remote and two clones on your machine.
 uv run --locked --all-extras python scripts/demo.py
 ```
 
-The first developer commits a rule about customer IDs. The second pulls it, starts
-a reporting task, and edits the importer. Look for `missing_initial_guidance` in
-the output. The check then fails when `00123` becomes `123`, passes after the fix,
-and becomes historical after another edit. The output includes the locations of
-both clones so you can inspect them. [Example project](examples/customer-project/)
+Look for `missing_initial_guidance`, the failed and corrected check results,
+and the paths to both clones. The two-clone tests also exercise a decision
+going to Codex and a revision coming back to Claude.
+[Reproduce both workflows](docs/evaluation.md) · [Example project](examples/customer-project/)
 
 ## Use it in your team
 
@@ -71,26 +87,68 @@ applies_to: ["customer_app/importer.py"]
 Keep customer identifiers as strings, including leading zeros.
 ```
 
-Run `handoff decision validate`. Review and commit the decision and
-`.handoff/config.toml` through your usual Git workflow. Each teammate installs
-HandOff, pulls those files, and runs `handoff doctor` in their own checkout.
+Ask your agent, “Draft a HandOff decision to keep leading zeros in customer IDs,
+scoped to the importer.” Review the Markdown, mark it `accepted` when the team
+agrees, run `handoff decision validate`, and share the record and
+`.handoff/config.toml` through Git. Private drafts and decisions marked
+`proposed` stay out of hook guidance. After a teammate pulls, their next
+matching edit can pick up the accepted wording in an existing session.
 
-**2. Give an agent a brief.** Start one task in your checkout. Name the files
-you plan to change and run `prepare` to print the relevant decisions.
+**2. Connect your usual agent.** In the project checkout, install the integration
+for your agent, then start a new session there. For example, if you use Claude Code:
+
+```sh
+handoff agent install claude
+```
+
+Use `codex`, `gemini` or `copilot` for the other CLIs. Keep `handoff` on the agent’s PATH.
+For Codex, install from the main worktree, open the trusted project in Codex CLI,
+review and trust the HandOff commands in `/hooks`, then start a new session.
+Linked worktrees use their own decision files and private capture policy.
+[Codex hook settings](https://learn.chatgpt.com/docs/hooks)
+
+Global rules appear at session start. File-specific rules appear when a supported
+edit tool touches a matching path. For example, editing the customer importer
+surfaces its rule, while editing an unrelated README can proceed quietly. Shell
+commands and free-form prompts are outside this file matching.
+
+| Agent | When the agent sees a file rule | With `--guard`, before editing the accepted decision document itself |
+| --- | --- | --- |
+| Claude Code | With the edit tool’s result, for the model’s next step | Requests confirmation through Claude’s permission flow |
+| Codex CLI | At an `apply_patch` call, for the model’s next step | Shows a review reminder |
+| Gemini CLI | After a successful edit | Displays the question and rule preview in the terminal |
+| GitHub Copilot CLI | After a successful edit | Requests confirmation in an interactive CLI session |
+
+Use `handoff agent install claude --guard` to enable the extra review, substituting
+your provider name. Host permission settings govern how a request is handled.
+Uninstall with `handoff agent uninstall claude`. Claude uses local settings.
+Codex, Gemini and Copilot use project settings that teammates can review and share in Git.
+Share the default advisory configuration for unattended Copilot sessions. Copilot
+autopilot can deny a guarded decision edit, and guarded installs require `handoff`
+on every participating teammate’s PATH.
+The hooks read accepted decisions and cache hashes to suppress repeated guidance.
+Prompts, transcripts and edited source text stay out of the hook cache.
+
+**Using standard ChatGPT?** In a chat with the GitHub app connected to your team’s
+repository, ask “Read the accepted decisions under `docs/decisions/` that apply
+to the customer importer and cite the files.” This retrieves committed Markdown
+on demand. Publishing a decision uses the coding agent or the team’s Git workflow.
+GitHub app availability depends on the workspace and ChatGPT surface.
+[Connecting GitHub to ChatGPT](https://help.openai.com/en/articles/11145903-connecting-github-to-chatgpt)
+
+**3. Track a task when you need a handover.** For a baseline, portable brief or
+review history, start a task before editing. This is optional for native hooks.
 
 ```sh
 handoff task start "Update the customer importer" --path customer_app/importer.py
 handoff prepare
 ```
 
-Paste the output into your coding agent, or use `handoff prepare --export FILE`
-to save a new Markdown file outside the project. Add a newly relevant file
-with `handoff prepare --path FILE`. For automatic advisory guidance in Claude
-Code, run `handoff init --claude` in each checkout. Keep its generated
-`.claude/settings.local.json` out of version control. To remove owned hooks, run
-`handoff uninstall` before removing the installed tool.
+Paste the brief into any agent, or use `handoff prepare --export FILE` to save it
+outside the project. Existing task-based Claude installs (`handoff init --claude`)
+can switch to native hooks by running `handoff uninstall` first.
 
-**3. Review and hand over the change.** Run `handoff review` to compare the
+Run `handoff review` to compare the
 working tree with the task's starting files, including changes already committed
 during the task. For the full review record, run `handoff --json review` or pipe
 `handoff review` to another tool. Run any configured check you have inspected

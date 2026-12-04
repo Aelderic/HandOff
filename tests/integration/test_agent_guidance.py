@@ -1,0 +1,83 @@
+"""Native agents read the same accepted rule versions without creating a task."""
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from handoff.application.agent_guidance import Guidance, lookup_guidance
+from handoff.infrastructure.git import register
+
+EXAMPLE = Path(__file__).resolve().parents[2] / "examples/customer-project"
+SOURCE = "docs/decisions/customer-identifiers.md"
+
+
+@pytest.fixture
+def checkout(tmp_path: Path) -> Path:
+    root = tmp_path / "checkout"
+    shutil.copytree(EXAMPLE, root)
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True)
+    return root
+
+
+def test_rule_is_advisory_for_code_and_reviewable_at_its_source(checkout: Path) -> None:
+    state_dir = checkout.parent / "private"
+    assert lookup_guidance(checkout, None, state_dir=state_dir) == Guidance()
+    assert lookup_guidance(checkout, "notes.txt", state_dir=state_dir) == Guidance()
+    matched = lookup_guidance(checkout, "customer_app/importer.py", state_dir=state_dir)
+    assert "Keep customer identifiers as strings" in matched.context and not matched.question
+    assert lookup_guidance(checkout / "customer_app", "importer.py", state_dir=state_dir) == matched
+    source = lookup_guidance(checkout, SOURCE, state_dir=state_dir)
+    assert SOURCE in source.question and "Keep customer identifiers as strings" in source.question
+    assert not state_dir.exists()
+
+
+def test_session_start_tracks_only_effective_global_rules(checkout: Path) -> None:
+    source = checkout / SOURCE
+    text = source.read_text().replace('"customer_app/importer.py"', '"**"')
+    source.write_text(text)
+    assert SOURCE in lookup_guidance(checkout, None).context
+    source.write_text(text.replace("status: accepted", "status: proposed"))
+    assert lookup_guidance(checkout, SOURCE) == Guidance()
+
+
+def test_route_with_literal_brackets_receives_scoped_guidance(checkout: Path) -> None:
+    source = checkout / SOURCE
+    source.write_text(source.read_text().replace("customer_app/importer.py", "app/users/**"))
+    assert SOURCE in lookup_guidance(checkout, "app/users/[id]/page.tsx").context
+    assert lookup_guidance(checkout, "app/groups/[id]/page.tsx") == Guidance()
+
+
+def test_multi_file_edit_returns_each_rule_once_and_previews_all_edited_records(
+    checkout: Path,
+) -> None:
+    second = "docs/decisions/report-labels.md"
+    (checkout / second).write_text(
+        (checkout / SOURCE)
+        .read_text()
+        .replace("id: customer-identifiers", "id: report-labels")
+        .replace("customer_app/importer.py", "customer_app/reports.py")
+        .replace("Keep customer identifiers as strings.", "Use stable report labels.")
+    )
+    paths = ("customer_app/importer.py", SOURCE, "customer_app/reports.py", second, SOURCE)
+    result = lookup_guidance(checkout, paths)
+    assert lookup_guidance(checkout, paths, checkout=register(checkout)) == result
+    for text in ("Keep customer identifiers as strings.", "Use stable report labels."):
+        assert result.context.count(text) == result.question.count(text) == 1
+    assert SOURCE in result.question and second in result.question
+    assert lookup_guidance(checkout, tuple(reversed(paths))) == result
+
+
+def test_preview_respects_checkout_exclusions_and_inline_budget(checkout: Path) -> None:
+    state_dir = checkout.parent / "private"
+    state_dir.mkdir()
+    policy = state_dir / "capture-policy.json"
+    policy.write_text('{"exclude_patterns": ["docs/decisions/**"]}')
+    assert lookup_guidance(checkout, SOURCE, state_dir=state_dir) == Guidance()
+    policy.unlink()
+    source = checkout / SOURCE
+    source.write_text(source.read_text().replace("Keep customer identifiers", "ü" * 8000))
+    reply = lookup_guidance(checkout, SOURCE, state_dir=state_dir)
+    assert SOURCE in reply.question and "ü" not in reply.question
+    assert "handoff ui" in reply.context

@@ -11,6 +11,7 @@ require network access.
 | --- | --- | --- |
 | [Python](https://www.python.org/) | Runtime, SQLite, Git subprocesses, and isolated verifier | PSF |
 | [Pydantic](https://github.com/pydantic/pydantic) | Boundary schemas | MIT |
+| [pywin32](https://github.com/mhammond/pywin32) | Native Windows file locks, directory handles, and process jobs | PSF and included upstream notices |
 | [PyYAML](https://github.com/yaml/pyyaml) | Safe, bounded decision metadata parsing | MIT |
 | [markdown-it-py](https://github.com/executablebooks/markdown-it-py) | Markdown token maps for original source slices | MIT |
 | [PathSpec](https://github.com/cpburnz/python-pathspec) | Positive path patterns | MPL-2.0 |
@@ -34,8 +35,11 @@ The HandOff wheel does not vendor those packages' source.
 ## External contracts
 
 The parser relies on markdown-it-py source maps and the pinned PathSpec matching
-behavior. The browser packages static assets through FastAPI. The advisory adapter
-follows the [Claude Code hooks reference](https://code.claude.com/docs/en/hooks).
+behavior. The browser packages static assets through FastAPI. The native adapters follow each
+host’s command-hook contract. [Claude Code](https://code.claude.com/docs/en/hooks) ·
+[Codex CLI](https://learn.chatgpt.com/docs/hooks) ·
+[Gemini CLI](https://geminicli.com/docs/hooks/reference/) ·
+[GitHub Copilot CLI](https://docs.github.com/en/copilot/reference/hooks-reference)
 Representative parser, matcher, browser, and hook contracts live in the
 [test suite](../tests/); rerun them when upgrading dependencies or host support.
 Live host delivery still requires a separate smoke test with a recorded version.

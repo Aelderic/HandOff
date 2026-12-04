@@ -12,6 +12,7 @@ import re
 import shutil
 import sqlite3
 import stat
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,7 @@ from handoff.domain.errors import (
     HandOffError,
     UnsupportedInput,
 )
-from handoff.infrastructure.common import canonical
+from handoff.infrastructure.common import canonical, is_link
 from handoff.infrastructure.database import Database
 
 # These are application-owned names, never SQL identifiers supplied by a user.
@@ -64,7 +65,7 @@ def _root(db: Database) -> Path:
     """Confirm maintenance is operating on this database's real local state directory."""
     try:
         directory = Path(db.directory).absolute()
-        if directory.is_symlink() or db.path.is_symlink():
+        if is_link(directory) or is_link(db.path):
             raise UnsupportedInput(
                 "Maintenance requires a regular local state directory and database."
             )
@@ -96,7 +97,7 @@ def _directory(root: Path, relative: Path) -> Path:
                 "A maintenance directory could not be inspected safely.",
                 {"path": relative.as_posix()},
             ) from exc
-        if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
+        if is_link(candidate) or not stat.S_ISDIR(mode):
             raise UnsupportedInput(
                 "A maintenance directory was replaced by a link or non-directory; no linked target was followed.",
                 {"path": relative.as_posix()},
@@ -134,6 +135,11 @@ def _remove(root: Path, relative: Path) -> bool:
         return False
     # CPython's fd-based implementation on the supported POSIX platforms checks
     # directory identities and does not traverse symlinks contained in a tree.
+    if sys.platform == "win32":
+        from handoff.infrastructure.windows_cleanup import remove_tree
+
+        remove_tree(root, relative)
+        return True
     if not shutil.rmtree.avoids_symlink_attacks:
         raise UnsupportedInput("Safe directory removal is unavailable on this platform.")
     shutil.rmtree(target)

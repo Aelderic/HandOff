@@ -7,7 +7,7 @@
 | Git discovery, snapshots, or private storage | [Git checkout](../src/handoff/infrastructure/git.py), [snapshots](../src/handoff/infrastructure/snapshots.py), [database](../src/handoff/infrastructure/database.py) | [Snapshot tests](../tests/integration/test_snapshots.py), [database tests](../tests/integration/test_database.py) |
 | Starting, reviewing, or closing a task | [Application service](../src/handoff/application/service.py), [checkout context](../src/handoff/application/context.py) | [Task workflows](../tests/integration/test_application.py) |
 | Trust, verifier execution, or freshness | [Check service](../src/handoff/application/checks.py), [runner](../src/handoff/infrastructure/checks.py), [subprocess helper](../src/handoff/infrastructure/check_helper.py) | [Verifier tests](../tests/integration/test_checks.py) |
-| CLI, hooks, or browser | [Command definitions](../src/handoff/cli.py), [Claude Code adapter](../src/handoff/adapters/claude_code.py), [local API](../src/handoff/web/app.py) | [Interface contracts](../tests/contracts/), [browser tests](../tests/browser/) |
+| CLI, hooks, or browser | [Command definitions](../src/handoff/cli.py), [native agent hooks](../src/handoff/adapters/native_hooks.py), [local API](../src/handoff/web/app.py) | [Interface contracts](../tests/contracts/), [browser tests](../tests/browser/) |
 
 To trace a change end to end, follow the two-clone demo. One developer shares a
 decision through Git. The other produces a brief, changes an input outside the

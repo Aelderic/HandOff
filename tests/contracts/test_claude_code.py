@@ -7,6 +7,7 @@ exercise deadlines, rollback and delivery records around JSON response output.
 import io
 import json
 import signal
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from handoff.adapters.claude_code import (
     read_event,
     run_hook,
 )
+from handoff.adapters.hook_io import deadline
 from handoff.domain.errors import BudgetTooSmall, SessionConflict, StorageUnavailable
 from handoff.infrastructure.database import Database
 
@@ -428,3 +430,52 @@ def test_delivery_storage_failure_does_not_rewrite_flushed_response(tmp_path: Pa
     assert "hookSpecificOutput" in json.loads(output.getvalue())
     assert len(output.getvalue().splitlines()) == 1
     assert "delivery_unconfirmed" in error.getvalue()
+
+
+def test_hook_bounds_checkout_and_sqlite_lock_waits_without_an_alarm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delattr(signal, "setitimer", raising=False)
+    db = Database(tmp_path / "state")
+    with deadline(0.25), db.connect() as connection:
+        assert 0 < connection.execute("PRAGMA busy_timeout").fetchone()[0] <= 250
+    # An ordinary connection retains the application's normal wait afterwards.
+    with db.connect() as connection:
+        assert connection.execute("PRAGMA busy_timeout").fetchone()[0] == 3000
+
+    def contended_setup() -> ApplicationDouble:
+        with db.lock():
+            pytest.fail("the outer lock must remain held")
+
+    output = io.StringIO()
+    start = time.monotonic()
+    with db.lock():
+        status = run_hook(
+            stdin=io.StringIO(json.dumps(event(tmp_path))),
+            stdout=output,
+            stderr=io.StringIO(),
+            deadline_seconds=0.04,
+            app_factory=contended_setup,
+        )
+    assert status == 0 and "degraded" in json.loads(output.getvalue())["systemMessage"]
+    assert time.monotonic() - start < 1
+
+
+def test_legacy_hook_preserves_unicode_on_a_non_utf8_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class LocalizedApp(ApplicationDouble):
+        def prepare_task(self, **kwargs: Any) -> dict[str, Any]:
+            return {"brief_id": "brief", "text": "固有の識別子"}
+
+    app = LocalizedApp(tmp_path)
+    payload = event(tmp_path, session_id="équipe")
+    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    output = io.BytesIO()
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw), encoding="ascii"))
+    sink = io.TextIOWrapper(output, encoding="ascii")
+    assert run_hook(app, stdout=sink) == 0
+    assert app.session == "équipe"
+    assert (
+        json.loads(output.getvalue())["hookSpecificOutput"]["additionalContext"] == "固有の識別子"
+    )

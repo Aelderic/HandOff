@@ -2,6 +2,8 @@
 
 from typing import Any
 
+from handoff.infrastructure.hook_definitions import Agent
+
 _FINDING_FIELDS = ("decision_id", "check_id", "brief_id", "path", "change", "freshness")
 
 
@@ -26,8 +28,23 @@ def initialized(result: dict[str, Any]) -> str:
         lines.append("Run handoff decision validate to inspect decision findings.")
     if not result["decisions"]:
         lines.append("Add a Markdown decision to a directory listed in .handoff/config.toml.")
-    lines.append('Start a task with handoff task start "Describe your change" --path FILE.')
+    if result.get("integration"):
+        lines.append('Start a task with handoff task start "Describe your change" --path FILE.')
+    else:
+        providers = ", ".join(agent.value for agent in Agent)
+        lines.append(f"Connect your agent with handoff agent install <provider> ({providers}).")
     return "\n".join(lines)
+
+
+def agent_setup(result: dict[str, Any]) -> str:
+    if result["manual_review"]:
+        events = ", ".join(_inline(item["event"]) for item in result["manual_review"])
+        return f"Review the edited hooks in your agent settings ({events}). Use --json to see the differences."
+    if "settings_path" in result:
+        next_step = result.get("next_step", "Start a new agent session in this checkout.")
+        return f"Hooks configured in {_inline(result['settings_path'])}.\n{_inline(next_step)}"
+    removed = f"Removed {len(result['removed'])} owned hook entries."
+    return f"{removed}\n{_inline(result['next_step'])}" if result.get("next_step") else removed
 
 
 def decisions(records: list[dict[str, Any]]) -> str:

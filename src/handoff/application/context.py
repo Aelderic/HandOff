@@ -29,7 +29,7 @@ from handoff.domain.models import (
 from handoff.infrastructure.common import canonical, digest, fingerprint
 from handoff.infrastructure.database import Database
 from handoff.infrastructure.documents import parse_config, parse_decision
-from handoff.infrastructure.git import register
+from handoff.infrastructure.git import Checkout, register
 from handoff.infrastructure.snapshots import (
     DEFAULT_POLICY,
     ObjectStore,
@@ -52,7 +52,7 @@ def versions(decisions: DecisionSet) -> list[dict[str, str]]:
 
 
 class ObservationObjects(ObjectStore):
-    """Hold one UI observation's bytes in memory without retaining new history."""
+    """Hold observed bytes in memory without retaining project history."""
 
     def __init__(self) -> None:
         self.values: dict[str, bytes] = {}
@@ -66,6 +66,116 @@ class ObservationObjects(ObjectStore):
         return self.values[key]
 
 
+def default_state_dir(checkout: Checkout) -> Path:
+    """Locate checkout-specific preferences and history without creating storage."""
+    return user_data_path("HandOff", appauthor=False) / "checkouts" / checkout.identity
+
+
+def capture_inputs(
+    checkout: Checkout,
+    state_dir: Path,
+    objects: ObjectStore,
+    *,
+    kind: str,
+    baseline_paths: list[str] | None = None,
+) -> dict[str, Any]:
+    """Capture eligible files under the same local policy for every interface."""
+    # Read configuration to discover decision directories before scanning.
+    # The 64 KiB limit bounds this settings input; it is not a brief-text limit.
+    config_item = read_regular(checkout.root, ".handoff/config.toml", 65536)
+    config = parse_config(config_item[0]) if config_item else ProjectConfig()
+    # Copy the mapping and replace its exclusion list below; never mutate the
+    # module-wide defaults shared by other captures in this process.
+    policy = dict(DEFAULT_POLICY)
+    local_policy = state_dir / "capture-policy.json"
+    if local_policy.exists():
+        try:
+            raw_policy = local_policy.read_bytes()
+            if len(raw_policy) > 65536:
+                raise ValueError("Capture preferences exceed 64 KiB.")
+            custom = json.loads(raw_policy)
+        except (OSError, ValueError) as exc:
+            raise ConfigError("Local capture-policy.json must be a bounded JSON object.") from exc
+        # Limit the local override to at most 1,000 positive exclusion patterns.
+        # Reject negation/comments and control characters rather than allowing
+        # local preferences to undo built-in exclusions or change other limits.
+        if (
+            not isinstance(custom, dict)
+            or set(custom) != {"exclude_patterns"}
+            or not isinstance(custom["exclude_patterns"], list)
+            or len(custom["exclude_patterns"]) > 1000
+            or not all(
+                isinstance(x, str)
+                and bool(x)
+                and x == x.strip()
+                and not x.startswith(("!", "#"))
+                and all(ord(char) >= 32 and ord(char) != 127 for char in x)
+                for x in custom["exclude_patterns"]
+            )
+        ):
+            raise ConfigError(
+                "Local capture-policy.json accepts only additional positive exclude_patterns."
+            )
+        # Local preferences may hide more files, but cannot undo built-in exclusions.
+        policy["exclude_patterns"] = [*policy["exclude_patterns"], *custom["exclude_patterns"]]
+    if state_dir.is_relative_to(checkout.root):
+        # Never capture HandOff's own database/objects as project inputs.
+        policy["exclude_patterns"] = [
+            *policy["exclude_patterns"],
+            f"{state_dir.relative_to(checkout.root).as_posix()}/**",
+        ]
+    # Infrastructure scans files and retains bytes; this method supplies the
+    # project settings, local exclusions and any baseline paths to revisit.
+    snapshot = capture_snapshot(
+        checkout,
+        objects,
+        kind=kind,
+        policy=policy,
+        baseline_paths=baseline_paths,
+        decision_dirs=config.decision_dirs,
+    )
+    # next(..., None) finds the optional manifest entry without reading live
+    # configuration again; its digest identifies the exact captured version.
+    captured_config = next(
+        (item for item in snapshot["files"] if item["path"] == ".handoff/config.toml"), None
+    )
+    if config_item and captured_config is None:
+        raise UnsupportedInput(
+            "The project configuration exists outside the declared capture boundary. Include it before preparing guidance."
+        )
+    if kind == "brief_inputs":
+        # Directory discovery preceded capture. Reject a concurrent config change
+        # that could make this bounded scan omit a newly configured decision folder.
+        captured = (
+            parse_config(objects.get(captured_config["sha256"]))
+            if captured_config
+            else ProjectConfig()
+        )
+        if captured.decision_dirs != config.decision_dirs:
+            raise WorkspaceChanged(
+                "Decision directories changed while capturing brief inputs; retry preparation."
+            )
+    return snapshot
+
+
+def decision_collection(
+    snapshot: dict[str, Any], objects: ObjectStore
+) -> tuple[ProjectConfig, DecisionSet]:
+    """Resolve effective decisions against the configuration from the same observation."""
+    entries = {item["path"]: item for item in snapshot["files"]}
+    config_entry = entries.get(".handoff/config.toml")
+    config = parse_config(objects.get(config_entry["sha256"])) if config_entry else ProjectConfig()
+    records = []
+    # Parse only decision Markdown under configured directories. Resolution
+    # validates replacement links and check names before exposing guidance.
+    for path, entry in sorted(entries.items()):
+        if path.endswith(".md") and any(
+            path.startswith(f"{directory}/") for directory in config.decision_dirs
+        ):
+            records.append(parse_decision(path, objects.get(entry["sha256"])))
+    return config, resolve_decisions(records, checks=config.checks)
+
+
 class Workspace:
     """Share checkout, database and saved-file access across application actions."""
 
@@ -77,11 +187,7 @@ class Workspace:
         """
         self.checkout = register(root)
         self.root = self.checkout.root
-        self.state_dir = (
-            state_dir
-            or user_data_path("HandOff", appauthor=False) / "checkouts" / self.checkout.identity
-        )
-        self.state_dir = self.state_dir.resolve()
+        self.state_dir = (state_dir or default_state_dir(self.checkout)).resolve()
         if self.root.is_relative_to(self.state_dir):
             raise SaveConflict(
                 "Private storage cannot be the checkout root or one of its parents. Choose a dedicated directory."
@@ -122,85 +228,14 @@ class Workspace:
         # UI observations can supply transient objects without changing the
         # normal retained-capture behavior used by task/evidence operations.
         captured_objects = self.objects if objects is None else objects
-        # Read configuration to discover decision directories before scanning.
-        # The 64 KiB limit bounds this settings input; it is not a brief-text limit.
-        config_item = read_regular(self.root, ".handoff/config.toml", 65536)
-        config = parse_config(config_item[0]) if config_item else ProjectConfig()
-        # Copy the mapping and replace its exclusion list below; never mutate the
-        # module-wide defaults shared by other captures in this process.
-        policy = dict(DEFAULT_POLICY)
-        local_policy = self.state_dir / "capture-policy.json"
-        if local_policy.exists():
-            try:
-                raw_policy = local_policy.read_bytes()
-                if len(raw_policy) > 65536:
-                    raise ValueError("Capture preferences exceed 64 KiB.")
-                custom = json.loads(raw_policy)
-            except (OSError, ValueError) as exc:
-                raise ConfigError(
-                    "Local capture-policy.json must be a bounded JSON object."
-                ) from exc
-            # Limit the local override to at most 1,000 positive exclusion patterns.
-            # Reject negation/comments and control characters rather than allowing
-            # local preferences to undo built-in exclusions or change other limits.
-            if (
-                not isinstance(custom, dict)
-                or set(custom) != {"exclude_patterns"}
-                or not isinstance(custom["exclude_patterns"], list)
-                or len(custom["exclude_patterns"]) > 1000
-                or not all(
-                    isinstance(x, str)
-                    and bool(x)
-                    and x == x.strip()
-                    and not x.startswith(("!", "#"))
-                    and all(ord(char) >= 32 and ord(char) != 127 for char in x)
-                    for x in custom["exclude_patterns"]
-                )
-            ):
-                raise ConfigError(
-                    "Local capture-policy.json accepts only additional positive exclude_patterns."
-                )
-            # Local preferences may hide more files, but cannot undo built-in exclusions.
-            policy["exclude_patterns"] = [*policy["exclude_patterns"], *custom["exclude_patterns"]]
-        if self.state_dir.is_relative_to(self.root):
-            # Never capture HandOff's own database/objects as project inputs.
-            policy["exclude_patterns"] = [
-                *policy["exclude_patterns"],
-                f"{self.state_dir.relative_to(self.root).as_posix()}/**",
-            ]
         baseline = self.snapshot(task["baseline_snapshot_id"]) if task else None
-        # Infrastructure scans files and retains bytes; this method supplies the
-        # project settings, local exclusions and any baseline paths to revisit.
-        snapshot = capture_snapshot(
+        return capture_inputs(
             self.checkout,
+            self.state_dir,
             captured_objects,
             kind=kind,
-            policy=policy,
             baseline_paths=[entry["path"] for entry in baseline["files"]] if baseline else None,
-            decision_dirs=config.decision_dirs,
         )
-        # next(..., None) finds the optional manifest entry without reading live
-        # configuration again; its digest identifies the exact captured version.
-        captured_config = next(
-            (item for item in snapshot["files"] if item["path"] == ".handoff/config.toml"), None
-        )
-        if config_item and captured_config is None:
-            raise UnsupportedInput(
-                "The project configuration exists outside the declared capture boundary. Include it before preparing guidance."
-            )
-        if kind == "brief_inputs":
-            # Directory discovery preceded capture. Reject a concurrent config change
-            # that could make this bounded scan omit a newly configured decision folder.
-            captured = (
-                parse_config(captured_objects.get(captured_config["sha256"]))
-                if captured_config
-                else ProjectConfig()
-            )
-            if captured.decision_dirs != config.decision_dirs:
-                raise WorkspaceChanged(
-                    "Decision directories changed while capturing brief inputs; retry preparation."
-                )
-        return snapshot
 
     def collection(
         self, snapshot: dict[str, Any], *, objects: ObjectStore | None = None
@@ -211,22 +246,7 @@ class Workspace:
         or an older index. A missing configuration uses the documented defaults.
         """
         captured_objects = self.objects if objects is None else objects
-        entries = {item["path"]: item for item in snapshot["files"]}
-        config_entry = entries.get(".handoff/config.toml")
-        config = (
-            parse_config(captured_objects.get(config_entry["sha256"]))
-            if config_entry
-            else ProjectConfig()
-        )
-        records = []
-        # Parse only decision Markdown under configured directories. Resolution
-        # validates replacement links and check names before exposing guidance.
-        for path, entry in sorted(entries.items()):
-            if path.endswith(".md") and any(
-                path.startswith(f"{directory}/") for directory in config.decision_dirs
-            ):
-                records.append(parse_decision(path, captured_objects.get(entry["sha256"])))
-        return config, resolve_decisions(records, checks=config.checks)
+        return decision_collection(snapshot, captured_objects)
 
     @staticmethod
     def save_capture(

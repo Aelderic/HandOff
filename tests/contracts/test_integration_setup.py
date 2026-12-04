@@ -2,7 +2,6 @@
 
 import json
 import os
-import selectors
 import shlex
 import subprocess
 import sys
@@ -80,13 +79,17 @@ def test_malformed_and_linked_settings_are_never_overwritten(tmp_path: Path) -> 
     assert target.read_text() == "{}"
 
 
+def hook_argv(hook: dict) -> list[str]:
+    return [hook["command"], *hook["args"]] if "args" in hook else shlex.split(hook["command"])
+
+
 def test_absolute_quoted_interpreter_command(tmp_path: Path) -> None:
     root, state = tmp_path / "project with spaces", tmp_path / "state"
     root.mkdir()
     install(root, state)
     settings = read(root / ".claude/settings.local.json")
-    command = settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-    assert shlex.split(command) == [
+    hook = settings["hooks"]["SessionStart"][0]["hooks"][0]
+    assert hook_argv(hook) == [
         sys.executable,
         "-E",
         "-P",
@@ -108,9 +111,7 @@ def test_installed_hook_uses_its_registered_custom_state(tmp_path: Path) -> None
     app = App(root, state_dir=state)
     task = app.start_task("Keep this task in its custom storage", ["README.md"])
     install(root, state)
-    command = read(root / ".claude/settings.local.json")["hooks"]["UserPromptSubmit"][0]["hooks"][
-        0
-    ]["command"]
+    hook = read(root / ".claude/settings.local.json")["hooks"]["UserPromptSubmit"][0]["hooks"][0]
     # If the installed command ever drops --state-dir, this decoy catches the
     # regression without creating or reading the user's real default history.
     decoy = tmp_path / "must-not-be-used"
@@ -125,7 +126,7 @@ def test_installed_hook_uses_its_registered_custom_state(tmp_path: Path) -> None
         "prompt": "Continue",
     }
     completed = subprocess.run(
-        shlex.split(command),
+        hook_argv(hook),
         input=json.dumps(event),
         text=True,
         capture_output=True,
@@ -148,6 +149,7 @@ def test_process_lock_timeout_preserves_settings_and_allows_retry(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     operation: Callable[[Path, Path], dict[str, Any]],
+    child_line,
 ) -> None:
     root, state = tmp_path / "root", tmp_path / "state"
     root.mkdir()
@@ -164,9 +166,10 @@ def test_process_lock_timeout_preserves_settings_and_allows_retry(
         [
             sys.executable,
             "-c",
-            "import fcntl,sys\n"
+            "import sys\n"
+            "from handoff.infrastructure.locking import try_lock\n"
             "with open(sys.argv[1], 'a+b') as handle:\n"
-            " fcntl.flock(handle, fcntl.LOCK_EX)\n"
+            " try_lock(handle.fileno())\n"
             " print('locked', flush=True)\n"
             " sys.stdin.read()\n",
             str(state / "integration.lock"),
@@ -181,10 +184,7 @@ def test_process_lock_timeout_preserves_settings_and_allows_retry(
     with ThreadPoolExecutor(max_workers=1) as executor:
         try:
             assert holder.stdout is not None
-            with selectors.DefaultSelector() as ready:
-                ready.register(holder.stdout, selectors.EVENT_READ)
-                assert ready.select(timeout=5), "Lock holder did not become ready."
-            assert holder.stdout.readline().strip() == "locked"
+            assert child_line(holder.stdout).strip() == "locked"
             attempt = executor.submit(operation, root, state)
             with pytest.raises(StorageUnavailable, match="integration lock"):
                 attempt.result(timeout=2)

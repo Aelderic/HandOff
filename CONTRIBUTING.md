@@ -7,7 +7,7 @@ the problem. Use fictional data in examples. For a security issue, use the
 
 ## Set up a development checkout
 
-Fork and clone the repository. From the repository root on macOS or Linux, use
+Fork and clone the repository. From the repository root on macOS, Linux or Windows, use
 Git, Python 3.12 or 3.13, and uv to install the locked development dependencies.
 
 ```sh
@@ -46,8 +46,10 @@ uv run --locked --all-extras --group browser pytest tests/browser
 ```
 
 On Linux, Playwright can install system dependencies with
-`playwright install --with-deps chromium`. CI runs the core suite on macOS and
-Linux and rendered Chromium checks on Linux.
+`playwright install --with-deps chromium`. CI runs the full suite, lint, types and Chromium on Linux with Python 3.12.
+macOS exercises Python 3.13. Windows tests the Python 3.12 runtime used by the
+PowerShell install instructions. Both cover native filesystem, process and CLI
+behavior. Each platform installs the wheel in a clean environment.
 
 ## Code and compatibility
 

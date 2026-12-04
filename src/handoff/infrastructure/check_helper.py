@@ -85,7 +85,7 @@ def _origins(root: Path, package_names: list[str]) -> dict[str, list[str]]:
             paths.extend(str(Path(p).resolve()) for p in getattr(module, "__path__", []))
         if not paths or any(not Path(path).is_relative_to(root) for path in paths):
             raise RuntimeError(f"Module {name!r} did not resolve within captured project")
-        origins[name] = [str(Path(path).relative_to(root)) for path in paths]
+        origins[name] = [Path(path).relative_to(root).as_posix() for path in paths]
     return origins
 
 

@@ -7,6 +7,7 @@ copies in temporary directories and checks outcomes, origins and input mutation.
 from __future__ import annotations
 
 import hashlib
+import sys
 import threading
 from pathlib import Path
 
@@ -242,7 +243,12 @@ def test_new_symlink_directory_cannot_be_hidden_from_input_recheck(tmp_path: Pat
 
 def test_supported_posix_filenames_and_corrupt_objects(tmp_path: Path) -> None:
     snapshot, objects = capture("    def test_ids(self):\n        pass\n")
-    add_input(snapshot, objects, "space and\nnewline with \\ backslash.txt", "captured bytes")
+    filename = (
+        "space and unicode Ω.txt"
+        if sys.platform == "win32"
+        else "space and\nnewline with \\ backslash.txt"
+    )
+    add_input(snapshot, objects, filename, "captured bytes")
     result = execute(snapshot, objects, tmp_path / "names", execution_definition(recipe()))
     assert result["verdict"] == "passed", result
     first_digest = snapshot["files"][0]["sha256"]
@@ -274,7 +280,8 @@ def test_unavailable_interpreter_is_typed_and_queued_runtime_change_cannot_pass(
 def test_post_run_exclusions_handle_newline_parent_directories(
     tmp_path: Path, excluded_directory: str
 ) -> None:
-    directory = f"nested\nfolder/{excluded_directory}"
+    parent = "nested folder" if sys.platform == "win32" else "nested\nfolder"
+    directory = f"{parent}/{excluded_directory}"
     filename = directory + "/cache.js"
     snapshot, objects = capture(
         "    def test_ids(self):\n"
@@ -351,3 +358,54 @@ def test_only_eligible_files_consume_the_declared_input_limit(
     assert result["verdict"] == verdict, result
     if verdict == "passed":
         assert result["changed_inputs"] == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows process jobs")
+def test_verifier_reaps_descendant_after_success(tmp_path: Path) -> None:
+    import pywintypes
+    import win32api
+    import win32con
+    import win32event
+    import winerror
+
+    snapshot, objects = capture(
+        "    def test_ids(self):\n"
+        "        import subprocess, sys\n"
+        "        child = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(30)'], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+        "        pathlib.Path(os.environ['HOME'], 'child-pid').write_text(str(child.pid))\n"
+    )
+    run = tmp_path / "run"
+    result = execute(snapshot, objects, run, execution_definition(recipe(timeout=10)))
+    assert result["verdict"] == "passed", result
+    pid = int((run / "home" / "child-pid").read_text())
+    try:
+        process = win32api.OpenProcess(win32con.SYNCHRONIZE, False, pid)
+    except pywintypes.error as exc:
+        assert exc.winerror == winerror.ERROR_INVALID_PARAMETER  # PID has already disappeared.
+    else:
+        try:
+            assert win32event.WaitForSingleObject(process, 0) == win32event.WAIT_OBJECT_0
+        finally:
+            process.Close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows process jobs")
+def test_unavailable_job_reports_execution_error_before_running_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pywintypes
+    import win32job
+
+    def unavailable(*_args):
+        raise pywintypes.error(5, "CreateJobObject", "Access denied")
+
+    monkeypatch.setattr(win32job, "CreateJobObject", unavailable)
+    snapshot, objects = capture(
+        "    def test_ids(self):\n        pathlib.Path(os.environ['HOME'], 'started').touch()\n"
+    )
+    run = tmp_path / "no-job"
+    result = execute(snapshot, objects, run, execution_definition(recipe()))
+    assert result["verdict"] == "execution_error"
+    assert "Could not contain Windows verifier processes" in result["reason"]
+    assert not (run / "home" / "started").exists()

@@ -14,6 +14,18 @@ the corrected run's freshness before and after a later edit. To choose where
 the demo saves the repositories and observations, pass `--output DIRECTORY`.
 [Demo source](../scripts/demo.py)
 
+Run the two-clone tests to check the native handoff in both directions.
+
+```sh
+uv run --locked pytest -q tests/evaluation/test_two_clones.py
+```
+
+The round-trip test sends representative Codex and Claude hook events against
+two real Git clones. It checks that a proposal stays quiet, Codex receives the
+accepted rule after a pull, and an existing Claude session receives the revised
+wording and source after the return pull. It runs locally without model accounts.
+[Two-clone tests](../tests/evaluation/test_two_clones.py)
+
 ## Local benchmarks
 
 ```sh

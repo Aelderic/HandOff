@@ -42,7 +42,9 @@ def validate_relative_path(value: str, *, pattern: bool = False) -> str:
         parts = parts[:-1]
     if any(part in ("", ".", "..") for part in parts):
         raise ValueError("empty, current-directory and parent components are not allowed")
-    if not pattern and any(char in value for char in "*?["):
+    # Brackets are portable filename characters, common in file-based routing.
+    # Consumers of literal paths pass them to Git and the filesystem without globbing.
+    if not pattern and any(char in value for char in "*?"):
         raise ValueError("a literal relative path is required")
     return value
 

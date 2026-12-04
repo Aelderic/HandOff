@@ -10,7 +10,7 @@ fail() {
 [ "$#" -eq 0 ] || fail 'Usage: sh install.sh'
 case "$(uname -s)" in
     Darwin|Linux) ;;
-    *) fail 'HandOff currently supports macOS and Linux. Native Windows is unsupported.' ;;
+    *) fail 'This installer supports macOS and Linux. On Windows, use the PowerShell instructions in the README.' ;;
 esac
 
 command -v git >/dev/null 2>&1 && git --version >/dev/null 2>&1 ||

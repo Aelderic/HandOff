@@ -1,10 +1,13 @@
 """Exercise user-install boundaries without network or real user configuration."""
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="install.sh is the POSIX installer")
 
 SOURCE = Path(__file__).resolve().parents[2] / "install.sh"
 

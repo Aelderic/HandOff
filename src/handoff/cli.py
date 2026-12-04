@@ -6,6 +6,7 @@ so commands do not depend on the source checkout's directory layout.
 """
 
 import json
+import os
 import secrets
 import sys
 import uuid
@@ -15,11 +16,13 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import typer
+from click.core import ParameterSource
 
 from handoff import __version__, cli_display
 from handoff.application import App
 from handoff.domain.errors import HandOffError, SaveConflict
 from handoff.infrastructure.common import atomic_write
+from handoff.infrastructure.hook_definitions import Agent
 
 # Sub-apps group related verbs (for example, `handoff task start`). Each decorator
 # below registers a Python function; product rules remain in the application layer.
@@ -30,7 +33,7 @@ cli = typer.Typer(
     pretty_exceptions_show_locals=False,
     context_settings={"help_option_names": ["-h", "--help"]},
     help="Share project decisions and prepare a brief for your coding agent.",
-    epilog='First task: run handoff init, then handoff task start "Describe your change" and handoff prepare.',
+    epilog="Start with handoff init in your project. Run handoff agent --help to connect your coding agent.",
 )
 decisions_cli = typer.Typer(
     no_args_is_help=True,
@@ -60,6 +63,11 @@ cache_cli = typer.Typer(
     pretty_exceptions_show_locals=False,
     help="Remove reproducible caches without erasing evidence.",
 )
+agents_cli = typer.Typer(
+    no_args_is_help=True,
+    help="Connect a coding agent to this project's shared decisions.",
+)
+cli.add_typer(agents_cli, name="agent", rich_help_panel="Integration")
 cli.add_typer(history_cli, name="history", rich_help_panel="Maintenance")
 cli.add_typer(cache_cli, name="cache", rich_help_panel="Maintenance")
 
@@ -162,7 +170,7 @@ def init(
 
 @cli.command(rich_help_panel="Workspace")
 def doctor(ctx: typer.Context) -> None:
-    """Show checkout health, storage location, and hook configuration."""
+    """Show checkout health, storage location, and configured project hooks."""
     output(app_for(ctx).doctor())
 
 
@@ -355,6 +363,51 @@ def hook(ctx: typer.Context) -> None:
     # Defer App construction: registering storage also takes the checkout lock,
     # and that wait must consume the hook's budget rather than precede its timer.
     raise typer.Exit(run_hook(app_factory=lambda: app_for(ctx)))
+
+
+@agents_cli.command("install")
+def agent_install(
+    ctx: typer.Context,
+    provider: Agent,
+    guard: Annotated[
+        bool, typer.Option("--guard", help="Enable the host's pre-edit decision reminder.")
+    ] = False,
+) -> None:
+    """Merge decision hooks into this agent's checkout settings."""
+    from handoff.application.agent_setup import configure_agent
+
+    result = configure_agent(ctx.obj["root"], provider, state_dir=ctx.obj["state_dir"], guard=guard)
+    present(ctx, result, cli_display.agent_setup)
+    if result["manual_review"]:
+        raise typer.Exit(1)
+
+
+@agents_cli.command("uninstall")
+def agent_uninstall(ctx: typer.Context, provider: Agent) -> None:
+    """Remove this installation's hooks and report any user-modified entries."""
+    from handoff.application.agent_setup import configure_agent
+
+    result = configure_agent(ctx.obj["root"], provider, state_dir=ctx.obj["state_dir"], remove=True)
+    present(ctx, result, cli_display.agent_setup)
+    if result["manual_review"]:
+        raise typer.Exit(1)
+
+
+@agents_cli.command("hook", hidden=True)
+def agent_hook(ctx: typer.Context, provider: Agent, phase: str, guard: bool = False) -> None:
+    """Handle one native agent event from stdin without opening private task storage."""
+    from handoff.adapters.native_hooks import run_native_hook
+
+    root = ctx.obj["root"]
+    if (
+        provider is Agent.claude
+        and ctx.find_root().get_parameter_source("root") == ParameterSource.DEFAULT
+    ):
+        # Read as a path, never interpolate the checkout name into a shell command.
+        root = Path(os.environ.get("CLAUDE_PROJECT_DIR") or root)
+    raise typer.Exit(
+        run_native_hook(provider.value, phase, root, guard=guard, state_dir=ctx.obj["state_dir"])
+    )
 
 
 @cli.command(rich_help_panel="Maintenance")
