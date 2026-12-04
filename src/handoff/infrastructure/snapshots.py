@@ -167,12 +167,13 @@ def capture_snapshot(
     policy = dict(policy or DEFAULT_POLICY)
     exclusions = compile_patterns(policy["exclude_patterns"])
     unobserved: list[str] = []
+    prefixes = (".handoff/config.toml", *decision_dirs) if kind == "brief_inputs" else ()
 
     def scan() -> list[dict[str, Any]]:
         """Read eligible files, retain their bytes, and return the sorted inventory."""
         # A new ignore rule must not hide changes to an earlier baseline input.
-        paths = set(checkout.paths()) | set(baseline_paths or [])
-        submodules = checkout.submodules()
+        paths = set(checkout.paths(*prefixes)) | set(baseline_paths or [])
+        submodules = checkout.submodules(*prefixes)
         entries: list[dict[str, Any]] = []
         total = 0
         for relative in sorted(paths):

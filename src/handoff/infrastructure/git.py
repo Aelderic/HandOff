@@ -46,10 +46,19 @@ class Checkout:
         branch = self.git("symbolic-ref", "--quiet", "HEAD", check=False).decode().strip() or None
         return {"head": head, "branch": branch}
 
-    def paths(self) -> list[str]:
+    def paths(self, *prefixes: str) -> list[str]:
         """Discover working inputs, retaining tracked names even after deletion."""
         # Include tracked paths and nonignored untracked paths; capture filters them later.
-        raw = self.git("ls-files", "--cached", "--others", "--exclude-standard", "-z")
+        raw = self.git(
+            "--literal-pathspecs",
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            *prefixes,
+        )
         try:
             # NUL separates records; spaces and line breaks belong to filenames.
             paths = sorted({p.decode("utf-8", errors="strict") for p in raw.split(b"\0") if p})
@@ -57,9 +66,9 @@ class Checkout:
             raise UnsupportedInput("The input set contains a filename that is not UTF-8.") from exc
         return paths
 
-    def submodules(self) -> set[str]:
+    def submodules(self, *prefixes: str) -> set[str]:
         """Use index modes so an uninitialized submodule cannot look like a missing file."""
-        raw = self.git("ls-files", "--stage", "-z")
+        raw = self.git("--literal-pathspecs", "ls-files", "--stage", "-z", "--", *prefixes)
         try:
             return {
                 item.split(b"\t", 1)[1].decode("utf-8")
