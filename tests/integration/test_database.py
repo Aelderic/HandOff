@@ -164,7 +164,9 @@ def test_owner_lease_rejects_invalid_filenames(tmp_path: Path, name: str) -> Non
 
 def test_owner_lease_rejects_symlink_file_and_parent(tmp_path: Path) -> None:
     db = Database(tmp_path / "state")
-    lease = db.owner_lease()
+    # NTFS does not permit renaming a directory containing an active lease.
+    # Set up an abandoned lease namespace to test the same path checks on every OS.
+    (db.directory / "owned").mkdir()
     target = tmp_path / "outside"
     target.write_text("outside")
     alias = db.directory / "owned" / ("2" * 32 + ".lock")
@@ -174,7 +176,7 @@ def test_owner_lease_rejects_symlink_file_and_parent(tmp_path: Path) -> None:
     (db.directory / "owned").rename(db.directory / "previous-owned")
     (db.directory / "owned").symlink_to(tmp_path, target_is_directory=True)
     with pytest.raises(StorageUnavailable, match="symlink"):
-        db.owner_alive(lease)
+        db.owner_alive(alias.name)
     with pytest.raises(StorageUnavailable, match="symlink"):
         db.owner_lease()
 
