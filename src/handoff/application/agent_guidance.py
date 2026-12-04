@@ -46,31 +46,113 @@ def _join_within_budget(header: str, parts: Iterable[str], budget: int) -> str:
 
 
 @dataclass(frozen=True)
+class RenderedGuidance:
+    text: str = ""
+    included_ids: frozenset[str] = frozenset()
+    referenced_ids: frozenset[str] = frozenset()
+    omitted_ids: frozenset[str] = frozenset()
+
+
+def _size(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
+def _render_index(
+    rules: tuple[Rule, ...], budget: int, provider: str | None
+) -> RenderedGuidance | None:
+    """Include as many whole rules as fit beside the remaining retrieval commands."""
+    header = "HandOff decisions"
+    suffix = f" --provider {provider}" if provider else ""
+    command = "handoff decision show "
+    index = f"Read with `{command}ID{suffix}`:"
+    # The shared command costs a fixed number of bytes, however many IDs follow.
+    index_size = _size(index) + sum(1 + _size(r.id) for r in rules)
+    ranked = sorted((_size(r.block) - _size(r.id), i) for i, r in enumerate(rules))
+    mixed_size = _size(header) + 1 + index_size
+    single_lookup_saving = _size(index) + 1 - _size(command + suffix)
+    count = 0
+    for n, (cost, _) in enumerate(ranked[:-1], start=1):
+        mixed_size += cost
+        # A single remaining ID fits directly in the command.
+        saving = single_lookup_saving if n == len(rules) - 1 else 0
+        if mixed_size - saving <= budget:
+            count = n
+    included = {rules[i].id for _, i in ranked[:count]}
+    deferred = [r for r in rules if r.id not in included]
+    lines = [header, *(r.block for r in rules if r.id in included)] if included else []
+    if len(deferred) == 1:
+        rule = deferred[0]
+        lookups = [(f"{command}{rule.id}{suffix}", f"\nSource: {rule.path}")]
+    else:
+        lines.append(index)
+        lookups = [(r.id, f" ({r.path})") for r in deferred]
+    remaining = budget - _size("\n".join([*lines, *(cmd for cmd, _ in lookups)]))
+    if remaining < 0:
+        return None
+    # Keep the source discoverable when it fits beside the direct lookup.
+    for locator, source in lookups:
+        if _size(source) <= remaining:
+            locator += source
+            remaining -= _size(source)
+        lines.append(locator)
+    return RenderedGuidance(
+        "\n".join(lines), frozenset(included), frozenset(r.id for r in deferred)
+    )
+
+
+def _render_without_index(
+    rules: tuple[Rule, ...], budget: int, ids: frozenset[str]
+) -> RenderedGuidance:
+    """Make omissions visible when even the ID and source indexes exceed the ceiling."""
+    browse = f"{len(rules)} matched. Browse decisions in handoff ui."
+    if _size(browse) <= budget:
+        remaining = budget - _size(browse)
+        included = set()
+        for rule in sorted(rules, key=lambda r: _size(r.block)):
+            cost = 1 + _size(rule.block)
+            if cost > remaining:
+                break
+            included.add(rule.id)
+            remaining -= cost
+        body = "\n".join([*(r.block for r in rules if r.id in included), browse])
+        return RenderedGuidance(body, frozenset(included), omitted_ids=ids - included)
+    if _size("handoff ui") <= budget:
+        return RenderedGuidance("handoff ui", omitted_ids=ids)
+    return RenderedGuidance(omitted_ids=ids)
+
+
+@dataclass(frozen=True)
 class Guidance:
     rules: tuple[Rule, ...] = ()
     question: str = ""
     budget: int = HARD_LIMIT
     snapshot_id: str = ""
     effective_ids: frozenset[str] = frozenset()
+    provider: str | None = None
 
-    def render(self, rules: tuple[Rule, ...]) -> tuple[str, bool]:
-        """Render selected rules and indicate whether their full wording was included."""
+    def render(self, rules: tuple[Rule, ...]) -> RenderedGuidance:
+        """Reserve a lookup for every match before spending spare bytes on exact wording."""
         if not rules:
-            return "", True
-        body = _join_within_budget("HandOff decisions", (r.block for r in rules), self.budget)
+            return RenderedGuidance()
+        header = "HandOff decisions"
+        ids = frozenset(r.id for r in rules)
+        body = _join_within_budget(header, (r.block for r in rules), self.budget)
         if body:
-            return body, True
-        references = _join_within_budget(
+            return RenderedGuidance(body, included_ids=ids)
+
+        indexed = _render_index(rules, self.budget, self.provider)
+        if indexed is not None:
+            return indexed
+        paths = _join_within_budget(
             "Read the Decision section in", (r.path for r in rules), self.budget
         )
-        if references:
-            return references, False
-        hint = "Review matching decisions in handoff ui."
-        return (hint if len(hint.encode("utf-8")) <= self.budget else ""), False
+        if paths:
+            return RenderedGuidance(paths, referenced_ids=ids)
+        return _render_without_index(rules, self.budget, ids)
 
     @property
     def context(self) -> str:
-        return self.render(self.rules)[0]
+        return self.render(self.rules).text
 
 
 def _review_question(sources: list[Rule], budget: int) -> str:
@@ -167,4 +249,5 @@ def lookup_guidance(
         budget=budget,
         snapshot_id=snapshot_id,
         effective_ids=frozenset(record.id for record in decisions.effective),
+        provider=provider,
     )
