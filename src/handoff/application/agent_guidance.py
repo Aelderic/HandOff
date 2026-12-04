@@ -125,7 +125,7 @@ def lookup_guidance(
         checkout, (state_dir or default_state_dir(checkout)).resolve(), objects, kind="brief_inputs"
     )
     config, decisions = decision_collection(snapshot, objects)
-    budget = config.brief.max_utf8_bytes
+    budget = min(config.brief.max_utf8_bytes, config.brief.max_hook_utf8_bytes)
     rules: list[Rule] = []
     sources: list[Rule] = []
     for record in decisions.effective:

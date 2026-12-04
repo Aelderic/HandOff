@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from handoff.application import App
 from handoff.application.agent_guidance import Guidance, Rule, lookup_guidance
 from handoff.infrastructure.git import register
 
@@ -103,3 +104,23 @@ def test_rendering_counts_all_utf8_bytes_and_can_deliver_a_narrower_match_in_ful
     hint, complete = Guidance(budget=40).render((first, second))
     assert not complete and "handoff ui" in hint and len(hint.encode("utf-8")) <= 40
     assert Guidance(budget=1).render((first, second)) == ("", False)
+
+
+def test_native_hook_has_its_own_allowance_within_the_project_ceiling(checkout: Path) -> None:
+    path = "customer_app/importer.py"
+    source = checkout / SOURCE
+    wording = "Preserve leading zeros in the exported customer identifier. " * 40
+    source.write_text(source.read_text().replace("Keep customer identifiers as strings.", wording))
+    default = lookup_guidance(checkout, path)
+    assert default.budget == 2048 and SOURCE in default.context and wording not in default.context
+
+    app = App(checkout, state_dir=checkout.parent / "state")
+    app.start_task("Update the customer importer", [path])
+    assert wording in app.prepare_task()["text"]
+
+    config = checkout / ".handoff/config.toml"
+    config.write_text(config.read_text().replace("[brief]", "[brief]\nmax_hook_utf8_bytes = 4000"))
+    assert wording in lookup_guidance(checkout, path).context
+    config.write_text(config.read_text().replace("max_utf8_bytes = 8000", "max_utf8_bytes = 64"))
+    capped = lookup_guidance(checkout, path)
+    assert capped.budget == 64 and len(capped.context.encode("utf-8")) <= 64

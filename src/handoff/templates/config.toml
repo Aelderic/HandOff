@@ -6,6 +6,9 @@ decision_dirs = ["docs/decisions"]
 [brief]
 # Limit the entire instruction text in UTF-8 bytes, not tokens; lower limits are allowed.
 max_utf8_bytes = 8000
+# Native hooks use at most 2048 bytes of model context per response by default.
+# Set a smaller allowance here or increase it up to the brief limit above.
+# max_hook_utf8_bytes = 2048
 
 # Checks run only after local approval of their exact execution definition.
 # Name source packages and exact unittest methods, rather than shell commands.

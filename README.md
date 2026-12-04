@@ -84,8 +84,9 @@ Project-wide rules arrive at session start. File-specific rules match paths repo
 tools. Shell commands and free-form prompts fall outside this matching.
 
 HandOff makes no model calls of its own. Native hooks select the matching `## Decision` wording and
-its source. A private cache of hashes suppresses repeated guidance. Use `max_utf8_bytes` under
-`[brief]` in `.handoff/config.toml` to bound model-facing guidance. Token counts vary by model.
+its source. A private cache of hashes suppresses repeated guidance. Automatic native guidance
+defaults to 2,048 UTF-8 bytes per response. Set `max_hook_utf8_bytes` under `[brief]` in
+`.handoff/config.toml` to tune it. The overall `max_utf8_bytes` ceiling still applies.
 [Context measurements](docs/evaluation.md)
 
 | Agent | When the model receives a file rule | Optional `--guard` on the decision document |
