@@ -112,6 +112,14 @@ def test_small_real_benchmark_records_scope_and_no_workspace_change() -> None:
     report = benchmark_module().run_benchmarks([2], repeats=1)
     assert report["schema_version"] == 1
     assert report["fresh_process_cli_help"]["successful"] == 1
+    trace = report["native_hook_context"]
+    emitted = [event["context"] for event in trace["events"]]
+    assert trace["additional_context_utf8_bytes"] == sum(
+        len(text.encode("utf-8")) for text in emitted
+    )
+    assert trace["events_with_context"] == sum(map(bool, emitted))
+    assert "feature 0000 identifiers" in emitted[0] and "feature 0001 identifiers" in emitted[-2]
+    assert emitted[-1] == ""
     workload = report["workloads"][0]
     assert workload["fixture"]["decision_count"] == 2
     assert workload["source_changed_during_measurements"] is False
