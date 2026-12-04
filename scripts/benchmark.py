@@ -348,8 +348,11 @@ def benchmark_workload(directory: Path, count: int, repeats: int) -> dict[str, A
             "omitted_group_count": len(brief["receipt"]["omitted_groups"]),
         }
 
+    received_context = False
+
     def hook() -> dict[str, Any]:
         """Spawn the CLI with a host-shaped event and measure its actual response."""
+        nonlocal received_context
         event = {
             "hook_event_name": "UserPromptSubmit",
             "session_id": "benchmark-session",
@@ -375,13 +378,18 @@ def benchmark_workload(directory: Path, count: int, repeats: int) -> dict[str, A
             return {"outcome": "failed", "returncode": result.returncode}
         response = json.loads(result.stdout)
         context = response.get("hookSpecificOutput", {}).get("additionalContext")
+        diagnostic = bool(result.stderr.strip())
+        context_bytes = None
+        if isinstance(context, str) and context:
+            received_context = True
+            context_bytes = len(context.encode("utf-8"))
+        elif response == {} and received_context and not diagnostic:
+            context_bytes = 0
         return {
-            "outcome": "ok" if isinstance(context, str) else "degraded",
-            "context_utf8_bytes": len(context.encode("utf-8"))
-            if isinstance(context, str)
-            else None,
-            "snapshot_kind": "brief_inputs" if isinstance(context, str) else None,
-            "diagnostic_present": bool(result.stderr.strip()),
+            "outcome": "ok" if context_bytes is not None else "degraded",
+            "context_utf8_bytes": context_bytes,
+            "snapshot_kind": "brief_inputs" if context_bytes is not None else None,
+            "diagnostic_present": diagnostic,
             "system_message": response.get("systemMessage"),
         }
 

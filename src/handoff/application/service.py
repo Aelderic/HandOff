@@ -334,6 +334,8 @@ class App:
         budget: int | None = None,
         kind: str = "project",
         paths: list[str] | None = None,
+        *,
+        reuse_returned: bool = False,
     ) -> dict[str, Any]:
         """Make and save instructions for a task, with a record of how they were made.
 
@@ -347,6 +349,8 @@ class App:
         which inputs and decision versions were used, not whether anyone received,
         understood or followed the instructions. Earlier briefs are never replaced.
         If required text cannot fit, stop before saving a brief.
+        A prompt hook may reuse the most recently returned brief in this context
+        when its exact text still matches. Explicit preparations always save a new brief.
         """
         # 1. Coordinate with other HandOff operations using this checkout's storage.
         with self.db.lock():
@@ -356,9 +360,10 @@ class App:
             self._assert_active_branch(task)
             # 2. Capture current inputs for this preparation. This does not replace
             # the task-start baseline used later to identify changes during the task.
-            snapshot = self.workspace.capture(kind, task)
+            staged = ObservationObjects() if reuse_returned else None
+            snapshot = self.workspace.capture(kind, task, objects=staged)
             # Read settings and decisions from the saved capture, not live files.
-            config, decisions = self.workspace.collection(snapshot)
+            config, decisions = self.workspace.collection(snapshot, objects=staged)
             # Combine original and additional paths, remove duplicates, and sort.
             # Example: reports.py + importer.py lets this brief cover both files.
             selected_paths = sorted(set(task["paths"]) | set(paths or []))
@@ -374,6 +379,14 @@ class App:
                 if budget is not None
                 else config.brief.max_utf8_bytes,
             )
+            text_hash = digest(prepared.text.encode())
+            if staged is not None:
+                previous = self._returned_hook_brief(task, text_hash)
+                if previous is not None:
+                    return previous
+                # Retain the captured files only when saving fresh evidence.
+                for raw in staged.values.values():
+                    self.objects.put(raw)
             # 4. Number this preparation (1, 2, ...) and give it a unique brief ID.
             briefs = self.briefs(task["task_id"])
             sequence = len(briefs) + 1
@@ -397,7 +410,7 @@ class App:
                 "snapshot_observation": snapshot["metadata"],
                 "snapshot_kind": kind,
                 # Fingerprint of the exact instruction text, followed by preparation time.
-                "text_sha256": digest(prepared.text.encode()),
+                "text_sha256": text_hash,
                 "prepared_at": now(),
                 # Save the paths actually used for selection. Empty means unknown scope.
                 "scope": selected_paths,
@@ -442,6 +455,28 @@ class App:
                     )
             # Database save succeeded. Return the instructions and their receipt.
             return brief
+
+    def _returned_hook_brief(self, task: dict[str, Any], text_hash: str) -> dict[str, Any] | None:
+        """Find an identical confirmed return with no later, possibly unconfirmed hook brief."""
+        rows = self.db.rows(
+            """
+            SELECT last.payload FROM (
+                SELECT b.task_id, b.sequence, b.text_sha256, b.payload
+                FROM deliveries AS d JOIN briefs AS b USING (brief_id)
+                WHERE b.task_id=? AND b.context_generation=? AND d.event='adapter_returned'
+                ORDER BY d.rowid DESC LIMIT 1
+            ) AS last
+            WHERE last.text_sha256=? AND NOT EXISTS (
+                SELECT 1 FROM briefs AS newer JOIN snapshots AS s USING (snapshot_id)
+                WHERE newer.task_id=last.task_id AND newer.sequence>last.sequence
+                  AND s.kind='brief_inputs'
+            )
+            """,
+            (task["task_id"], task["context_generation"], text_hash),
+        )
+        if not rows:
+            return None
+        return {**json.loads(rows[0]["payload"]), "delivery_state": "adapter_returned"}
 
     def briefs(self, task_id: str | None = None) -> list[dict[str, Any]]:
         """Read briefs in preparation order and attach their recorded delivery events.

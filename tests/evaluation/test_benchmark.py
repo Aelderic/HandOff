@@ -109,9 +109,9 @@ def test_invalid_workload_does_not_create_files(tmp_path: Path, count: int) -> N
 
 def test_small_real_benchmark_records_scope_and_no_workspace_change() -> None:
     # This checks the measurement report shape and fixture stability, not a speed target.
-    report = benchmark_module().run_benchmarks([2], repeats=1)
+    report = benchmark_module().run_benchmarks([2], repeats=2)
     assert report["schema_version"] == 1
-    assert report["fresh_process_cli_help"]["successful"] == 1
+    assert report["fresh_process_cli_help"]["successful"] == 2
     trace = report["native_hook_context"]
     emitted = [event["context"] for event in trace["events"]]
     assert trace["additional_context_utf8_bytes"] == sum(
@@ -125,9 +125,11 @@ def test_small_real_benchmark_records_scope_and_no_workspace_change() -> None:
     assert workload["source_changed_during_measurements"] is False
     assert workload["private_state_growth_bytes"] > 0
     for name, measurement in workload["measurements"].items():
-        assert measurement["attempts"] == 1
-        assert measurement["successful"] == 1, (name, measurement)
+        assert measurement["attempts"] == 2
+        assert measurement["successful"] == 2, (name, measurement)
         assert measurement["samples"][0]["elapsed_ms"] > 0
+    hooks = workload["measurements"]["unchanged_workspace_hook_fresh_process"]["samples"]
+    assert hooks[0]["context_utf8_bytes"] > 0 and hooks[1]["context_utf8_bytes"] == 0
     assert report["unmeasured"]["total_host_usage"] is None
     assert report["unmeasured"]["gui_memory_bytes"] is None
     assert "filesystem and OS caches are not purged" in report["method"]["cold_start_definition"]

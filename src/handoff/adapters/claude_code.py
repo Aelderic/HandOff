@@ -141,7 +141,11 @@ def handle_event(
             )
     # A bounded supplement cannot establish full-project coverage or freshness;
     # those claims require an explicit project preparation or review capture.
-    brief = app.prepare_task(kind="brief_inputs", paths=paths)
+    brief = app.prepare_task(
+        kind="brief_inputs", paths=paths, reuse_returned=name == "UserPromptSubmit"
+    )
+    if brief.get("delivery_state") == "adapter_returned":
+        return {}
     text = brief["text"]
     result = _context(name, text)
     brief_id = brief["brief_id"]
