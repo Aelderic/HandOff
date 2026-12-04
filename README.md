@@ -94,6 +94,9 @@ Use `handoff agent install claude --guard` to enable the extra review, substitut
 your provider name. Host permission settings govern how a request is handled.
 Uninstall with `handoff agent uninstall claude`. Claude uses local settings.
 Gemini and Copilot use project settings that teammates can review and share in Git.
+Share the default advisory configuration for unattended Copilot sessions. Copilot
+autopilot can deny a guarded decision edit, and guarded installs require `handoff`
+on every participating teammate’s PATH.
 The hooks read accepted decisions and cache hashes to suppress repeated guidance.
 Prompts, transcripts and edited source text stay out of the hook cache.
 
