@@ -8,7 +8,7 @@ that fixes the importer. A week later, a teammate using a different agent pulls 
 refactors the same file. Their agent receives “Keep customer identifiers as strings” and the path to
 the decision, without anyone finding the old PR or pasting a chat transcript.
 
-[Install](#install) · [Quickstart](#quickstart) · [Agent support](#agent-support) · [Run the demo](#run-the-demo)
+[Install](#install) · [Quickstart](#quickstart) · [Agent support](#agent-support) · [Context budget](#see-what-your-agent-receives) · [Run the demo](#run-the-demo)
 
 ![HandOff’s decision library showing reviewed rules alongside an active task](docs/images/handoff.jpg)
 
@@ -83,15 +83,6 @@ drafts and proposed records stay out of hook guidance.
 Project-wide rules arrive at session start. File-specific rules match paths reported by native edit
 tools. Shell commands and free-form prompts fall outside this matching.
 
-HandOff makes no model calls of its own. Native hooks send each rule’s `## Decision` wording,
-file scope and source. Revisiting a file skips guidance already delivered in that context. After
-compaction, the agent can receive the rule again. Automatic native guidance defaults to 2,048
-UTF-8 bytes per response. Longer rules are referenced by source when the paths fit. Set
-`max_hook_utf8_bytes` under `[brief]` in
-`.handoff/config.toml` to tune it. The overall `max_utf8_bytes` ceiling still applies.
-In a ten-event replay, HandOff’s added text fell from 525 to 191 tokens with `o200k_base`.
-[Measurement and limits](docs/evaluation.md#native-hook-context)
-
 | Agent | When the model receives a file rule | Optional `--guard` on the decision document |
 | --- | --- | --- |
 | Claude Code | With the edit result, for its next step | Requests confirmation through Claude’s permission flow |
@@ -107,6 +98,25 @@ To switch from the older `handoff init --claude` integration, run `handoff unins
 In ChatGPT with GitHub connected, ask for the committed decisions that apply to your change.
 Availability depends on your plan and workspace. A prepared brief works with any agent that accepts
 text. [GitHub in ChatGPT](https://help.openai.com/en/articles/11145903-connecting-github-to-chatgpt)
+
+### See what your agent receives
+
+HandOff selects rules locally. Your coding agent includes the delivered text in its own model
+requests. Each native hook has a 2,048-byte default budget for model context.
+When several rules match, the hook sends complete decision wording where it fits and points to
+deferred rules as space allows. Revisiting a file skips wording already delivered in the session.
+After compaction, matching rules can arrive again.
+
+```sh
+handoff agent preview --provider codex --path customer_app/importer.py
+handoff decision show customer-identifiers --provider codex
+```
+
+The preview shows the fresh context size and how each matching rule would be delivered. Add
+`--show-context` to pipe the exact text to your tokenizer. The second command reads just the
+current `## Decision` section. To change the hook budget, set `max_hook_utf8_bytes` under
+`[brief]` in `.handoff/config.toml`. The overall `max_utf8_bytes` ceiling also applies.
+[Token measurements and limits](docs/evaluation.md#native-hook-context)
 
 ## Where HandOff fits
 

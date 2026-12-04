@@ -64,6 +64,38 @@ model. Five alternating patches added the global and two file rules once each.
 After manual compaction, the first model request included the global rule.
 Each scoped rule returned on its next matching patch.
 
+### When three matching decisions exceed the budget
+
+An edit to `src/handoff/application/context.py` in this repository matches three
+real decisions. We set `max_hook_utf8_bytes = 650` under `[brief]` in a disposable
+checkout and replayed one fresh Claude edit. We then retrieved enough text to
+recover all three approved sections byte for byte. Each hook or read result was
+counted separately with `o200k_base`. A read is one file or decision result.
+An agent can batch multiple reads into one tool call.
+
+| How the agent obtained all three rules | Hook tokens | Follow-up reads | Tokens in reads | Total text tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Previous hook, open each referenced Markdown file | 35 | 3 | 794 | 829 |
+| Previous hook, extract only the exact sections with a custom reader | 35 | 3 | 187 | 222 |
+| Mixed hook, use `decision show` for the remaining IDs | 121 | 2 | 130 | 251 |
+
+The mixed hook delivered `markdown-authority` immediately. The other two reads
+returned only their approved wording. A repeated identical edit added zero bytes.
+Reading whole documents is the expensive case here. A reader that already extracts
+individual sections used fewer text tokens, with one more read. Tool-call arguments,
+host framing, model output and billing are outside these totals.
+[Previous hook implementation](https://github.com/Aelderic/handoff/commit/6a74edab83cc75c7f1652ffcc02217002b2ca5d5)
+
+To reproduce the three outputs with the 650-byte configuration, run these commands
+from the source checkout. Use the preview without `--show-context` to inspect the
+byte budget and delivery status for each match.
+
+```sh
+handoff agent preview --provider claude --path src/handoff/application/context.py --show-context
+handoff decision show immutable-inputs --provider claude
+handoff decision show trusted-checks --provider claude
+```
+
 ## Live Claude Code integration
 
 Use a disposable Git checkout of the customer example. Run `handoff init --claude`,
