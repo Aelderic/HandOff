@@ -44,7 +44,7 @@ def _pending_context(db: sqlite3.Connection, session: bytes, guidance: Guidance)
     versions = []
     for rule in guidance.rules:
         topic = _digest(rule.id)
-        version = _digest(f"{rule.path}\0{rule.wording}")
+        version = _digest(rule.block)
         if known.get(topic) != version:
             pending.append(rule)
             versions.append((session, topic, version))

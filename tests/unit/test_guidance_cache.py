@@ -39,6 +39,9 @@ def test_delivers_rule_revisions_and_reverts_independently(
     assert ids.wording in deliver(Guidance((ids,)))
     moved = replace(ids, path="decisions/new-location.md")
     assert moved.path in deliver(Guidance((moved,)))
+    rescoped = replace(moved, scopes=("api/**", "cli/**"))
+    assert "Applies to: api/**, cli/**" in deliver(Guidance((rescoped,)))
+    assert not deliver(Guidance((rescoped,)))
 
 
 def test_replacement_and_rollback_keep_unrelated_receipts(

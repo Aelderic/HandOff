@@ -23,10 +23,11 @@ class Rule:
     id: str
     path: str
     wording: str
+    scopes: tuple[str, ...] = ("**",)
 
     @property
     def block(self) -> str:
-        return f"{self.path}\n{self.wording}"
+        return f"{self.path}\nApplies to: {', '.join(self.scopes)}\n{self.wording}"
 
 
 def _join_within_budget(header: str, parts: Iterable[str], budget: int) -> str:
@@ -131,7 +132,7 @@ def lookup_guidance(
     for record in decisions.effective:
         is_source = _edits_source(checkout.root, record.path, paths)
         if is_source or is_global(record) or any(matches_scope(record, item) for item in paths):
-            rule = Rule(record.id, record.path, record.protected_text)
+            rule = Rule(record.id, record.path, record.protected_text, record.applies_to)
             rules.append(rule)
             if is_source:
                 sources.append(rule)

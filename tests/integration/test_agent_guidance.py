@@ -47,7 +47,8 @@ def test_session_start_tracks_only_effective_global_rules(checkout: Path) -> Non
 def test_route_with_literal_brackets_receives_scoped_guidance(checkout: Path) -> None:
     source = checkout / SOURCE
     source.write_text(source.read_text().replace("customer_app/importer.py", "app/users/**"))
-    assert SOURCE in lookup_guidance(checkout, "app/users/[id]/page.tsx").context
+    context = lookup_guidance(checkout, "app/users/[id]/page.tsx").context
+    assert SOURCE in context and "Applies to: app/users/**" in context
     assert not lookup_guidance(checkout, "app/groups/[id]/page.tsx").rules
 
 
