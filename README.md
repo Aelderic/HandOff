@@ -83,11 +83,14 @@ drafts and proposed records stay out of hook guidance.
 Project-wide rules arrive at session start. File-specific rules match paths reported by native edit
 tools. Shell commands and free-form prompts fall outside this matching.
 
-HandOff makes no model calls of its own. Native hooks select the matching `## Decision` wording and
-its source. A private cache of hashes suppresses repeated guidance. Automatic native guidance
-defaults to 2,048 UTF-8 bytes per response. Set `max_hook_utf8_bytes` under `[brief]` in
+HandOff makes no model calls of its own. Native hooks send each rule’s `## Decision` wording,
+file scope and source. Revisiting a file skips guidance already delivered in that context. After
+compaction, the agent can receive the rule again. Automatic native guidance defaults to 2,048
+UTF-8 bytes per response. Longer rules are referenced by source when the paths fit. Set
+`max_hook_utf8_bytes` under `[brief]` in
 `.handoff/config.toml` to tune it. The overall `max_utf8_bytes` ceiling still applies.
-[Context measurements](docs/evaluation.md)
+In a ten-event replay, HandOff’s added text fell from 525 to 191 tokens with `o200k_base`.
+[Measurement and limits](docs/evaluation.md#native-hook-context)
 
 | Agent | When the model receives a file rule | Optional `--guard` on the decision document |
 | --- | --- | --- |

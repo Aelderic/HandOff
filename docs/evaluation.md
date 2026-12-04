@@ -39,6 +39,31 @@ and revision. Inspect the output before sharing machine details. These measures
 cover local program overhead. Measuring agent completion quality or team time
 savings requires a separate trial. [Benchmark source](../scripts/benchmark.py)
 
+### Native hook context
+
+The report’s `native_hook_context` field contains the exact text HandOff added
+at each of ten simulated Claude events. The session starts with one global
+rule, alternates six edits between two files with different rules, compacts,
+then edits the first file twice. Both revisions used the same fixture.
+
+| Implementation | Events adding context | UTF-8 bytes added | Tokens added (`o200k_base`) |
+| --- | ---: | ---: | ---: |
+| [Previous whole-message cache](https://github.com/Aelderic/handoff/commit/24049d449bf5f380519cea5fcb196442410dc83b) | 9 of 10 | 2,145 | 525 |
+| Per-decision cache, including each rule’s scope | 5 of 10 | 723 | 191 |
+
+After compaction, the global rule and the first file’s rule each arrived once
+again. We counted tokens for each event with tiktoken 0.12.0, calling
+`encode_ordinary` with the `o200k_base` encoding. The byte measurement uses
+HandOff’s existing development environment. Its saved text lets you repeat
+the count with another tokenizer.
+Host prompts, tool results, conversation replay, and provider caching all
+affect billed tokens and fall outside this measurement.
+
+We also exercised the installed Codex CLI 0.173.0 with a scripted localhost
+model. Five alternating patches added the global and two file rules once each.
+After manual compaction, the first model request included the global rule.
+Each scoped rule returned on its next matching patch.
+
 ## Live Claude Code integration
 
 Use a disposable Git checkout of the customer example. Run `handoff init --claude`,

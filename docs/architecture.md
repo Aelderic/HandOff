@@ -106,9 +106,11 @@ resolve only known run IDs inside local storage.
 
 Native hooks read the configured decision directories with the same local exclusions
 and version resolution as task preparation. A transient capture provides the rule
-text without opening task history or storing source bytes. Session and context hashes
-in a bounded local cache suppress repeated deliveries. Explicit tasks retain their
-own evidence and are available independently of the native hooks.
+text without opening task history or storing source bytes. A bounded local cache
+stores hashes of the session, decision ID and delivered rule. Source references
+have separate receipts so an agent can still receive the full wording on a
+narrower edit. Session resets clear these receipts. Explicit tasks retain their
+own preparation and delivery history.
 
 The task-based Claude hook validates JSON and event fields before initializing application storage.
 Checking that the event's working directory belongs to the registered checkout
