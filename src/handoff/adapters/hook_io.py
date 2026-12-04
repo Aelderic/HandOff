@@ -5,7 +5,7 @@ import signal
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any, TextIO
+from typing import Any, BinaryIO, TextIO
 
 # Local input-size guard: accept at most 1 MiB of UTF-8 event JSON, including prompt text.
 MAX_EVENT_BYTES = 1_048_576
@@ -51,7 +51,7 @@ def deadline(seconds: float) -> Iterator[None]:
             signal.setitimer(signal.ITIMER_REAL, *previous_timer)
 
 
-def read_event(stream: TextIO) -> dict[str, Any]:
+def read_event(stream: TextIO | BinaryIO) -> dict[str, Any]:
     """Read one UTF-8 JSON object from a stream, or raise HookInputError.
 
     The byte limit is checked after encoding because a character can occupy
@@ -59,7 +59,11 @@ def read_event(stream: TextIO) -> dict[str, Any]:
     """
     try:
         raw = stream.read(MAX_EVENT_BYTES + 1)
-        size = len(raw.encode("utf-8"))
+        if isinstance(raw, bytes):
+            size = len(raw)
+            raw = raw.decode("utf-8")
+        else:
+            size = len(raw.encode("utf-8"))
     except UnicodeError as exc:
         raise HookInputError("Hook input must use UTF-8.") from exc
     if size > MAX_EVENT_BYTES:

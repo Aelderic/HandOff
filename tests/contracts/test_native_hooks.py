@@ -1,0 +1,267 @@
+"""Exercise the documented CLI hook envelopes without starting a coding agent."""
+
+import io
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from handoff.adapters import guidance_cache, native_hooks
+from handoff.application.agent_guidance import Guidance
+
+RULE = "Keep project identifiers stable."
+QUESTION = "Change the accepted decision in decisions/ids.md?"
+EDIT = {
+    "claude": ("Edit", "file_path"),
+    "gemini": ("replace", "file_path"),
+    "copilot": ("edit", "path"),
+}
+
+
+def event(provider: str, phase: str, cwd: Path, path: str = "src/model.py") -> dict[str, Any]:
+    if provider == "copilot":
+        base: dict[str, Any] = {"sessionId": "private-session", "timestamp": 42, "cwd": str(cwd)}
+        if phase == "start":
+            return {**base, "source": "startup", "initialPrompt": "private-prompt"}
+        base.update(toolName="edit", toolArgs={"path": path, "new_str": "private-change"})
+        if phase == "after":
+            base["toolResult"] = {"resultType": "success", "textResultForLlm": "private-result"}
+        return base
+    if phase == "start":
+        name = "SessionStart"
+    elif provider == "claude":
+        name = "PreToolUse"
+    else:
+        name = "AfterTool" if phase == "after" else "BeforeTool"
+    base = {
+        "session_id": "private-session",
+        "cwd": str(cwd),
+        "hook_event_name": name,
+        "transcript_path": "/private-transcript",
+    }
+    if phase == "start":
+        return {**base, "source": "startup"}
+    tool, key = EDIT[provider]
+    base.update(tool_name=tool, tool_input={key: path, "content": "private-change"})
+    if phase == "after":
+        base["tool_response"] = {"llmContent": "private-result"}
+    return base
+
+
+@pytest.fixture(autouse=True)
+def private_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    directory = tmp_path / "cache"
+    monkeypatch.setattr(guidance_cache, "user_cache_path", lambda *args, **kwargs: directory)
+    return directory
+
+
+@pytest.fixture
+def checkout(tmp_path: Path) -> Path:
+    root = tmp_path / "project"
+    root.mkdir()
+    return root
+
+
+def invoke(
+    provider: str, phase: str, root: Path, payload: dict[str, Any], **kwargs: Any
+) -> dict[str, Any]:
+    output = io.StringIO()
+    assert (
+        native_hooks.run_native_hook(
+            provider, phase, root, stdin=io.StringIO(json.dumps(payload)), stdout=output, **kwargs
+        )
+        == 0
+    )
+    return json.loads(output.getvalue())
+
+
+@pytest.mark.parametrize(
+    ("provider", "phase", "expected"),
+    [
+        (
+            "claude",
+            "start",
+            {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": RULE}},
+        ),
+        (
+            "claude",
+            "before",
+            {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": RULE}},
+        ),
+        ("gemini", "start", {"hookSpecificOutput": {"additionalContext": RULE}}),
+        ("gemini", "after", {"hookSpecificOutput": {"additionalContext": RULE}}),
+        ("copilot", "start", {"additionalContext": RULE}),
+        ("copilot", "after", {"additionalContext": RULE}),
+    ],
+)
+def test_host_context_envelope_and_relative_path(
+    checkout: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    phase: str,
+    expected: dict[str, Any],
+) -> None:
+    cwd = checkout / "lib"
+    cwd.mkdir()
+    storage = checkout.parent / "local"
+
+    def lookup(root: Path, path: str | None, *, state_dir: Path | None) -> Guidance:
+        assert root == checkout.resolve() and state_dir == storage
+        assert path == (None if phase == "start" else "lib/src/model.py")
+        return Guidance(RULE)
+
+    monkeypatch.setattr(native_hooks, "lookup_guidance", lookup)
+    assert (
+        invoke(provider, phase, checkout, event(provider, phase, cwd), state_dir=storage)
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("provider", "expected"),
+    [
+        (
+            "claude",
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "ask",
+                    "permissionDecisionReason": QUESTION,
+                }
+            },
+        ),
+        ("copilot", {"permissionDecision": "ask", "permissionDecisionReason": QUESTION}),
+        ("gemini", {"systemMessage": QUESTION}),
+    ],
+)
+def test_guard_preserves_host_permission_flow_and_never_suppresses_questions(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, provider: str, expected: dict[str, Any]
+) -> None:
+    monkeypatch.setattr(
+        native_hooks, "lookup_guidance", lambda *args, **kwargs: Guidance(question=QUESTION)
+    )
+    payload = event(provider, "before", checkout, "decisions/ids.md")
+    assert invoke(provider, "before", checkout, payload) == {}
+    for _ in range(2):
+        assert invoke(provider, "before", checkout, payload, guard=True) == expected
+
+
+@pytest.mark.parametrize("provider", EDIT)
+def test_unsupported_tools_unscoped_events_and_escaped_paths_skip_lookup(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    phase = "before" if provider == "claude" else "after"
+    monkeypatch.setattr(
+        native_hooks, "lookup_guidance", lambda *args, **kwargs: pytest.fail("unexpected lookup")
+    )
+    payload = event(provider, phase, checkout)
+    tool_key = "toolName" if provider == "copilot" else "tool_name"
+    for tool in ("bash", "Read", "mcp__files__edit"):
+        assert invoke(provider, phase, checkout, {**payload, tool_key: tool}) == {}
+    for path in ("", "..", "../external.md", "bad\x00path"):
+        assert invoke(provider, phase, checkout, event(provider, phase, checkout, path)) == {}
+    assert invoke(provider, phase, checkout, {**payload, "cwd": str(checkout.parent)}) == {}
+    assert invoke(provider, phase, checkout, {**payload, "cwd": "."}) == {}
+    if provider == "claude":
+        # Copilot's VS Code-compatible event may trigger a shared .claude/settings.local.json.
+        del payload["transcript_path"]
+        assert invoke(provider, phase, checkout, payload) == {}
+    elif provider == "gemini":
+        assert (
+            invoke(provider, phase, checkout, {**payload, "mcp_context": {"server_name": "files"}})
+            == {}
+        )
+        assert (
+            invoke(provider, phase, checkout, {**payload, "tool_response": {"error": "failed"}})
+            == {}
+        )
+    else:
+        assert (
+            invoke(provider, phase, checkout, {**payload, "toolResult": {"resultType": "failure"}})
+            == {}
+        )
+
+
+def test_cache_tracks_changed_context_per_session_and_resets_after_clear(
+    checkout: Path, private_cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    current = "first private rule"
+    monkeypatch.setattr(
+        native_hooks,
+        "lookup_guidance",
+        lambda root, path, **kwargs: Guidance(current if path else ""),
+    )
+    edit = event("copilot", "after", checkout)
+    edit["toolArgs"] = json.dumps(edit["toolArgs"])
+    assert invoke("copilot", "after", checkout, edit) == {"additionalContext": current}
+    assert invoke("copilot", "after", checkout, edit) == {}
+    assert invoke("copilot", "after", checkout, {**edit, "sessionId": "another"}) == {
+        "additionalContext": current
+    }
+    current = "updated private rule"
+    assert invoke("copilot", "after", checkout, edit) == {"additionalContext": current}
+    assert invoke("copilot", "start", checkout, event("copilot", "start", checkout)) == {}
+    assert invoke("copilot", "after", checkout, edit) == {"additionalContext": current}
+    saved = (private_cache / "hooks" / "receipts.sqlite3").read_bytes()
+    for sensitive in (
+        str(checkout),
+        "private-session",
+        "private-change",
+        "private-result",
+        "src/model.py",
+        current,
+    ):
+        assert sensitive.encode() not in saved
+
+
+def test_unavailable_cache_and_failed_output_do_not_hide_future_advice(
+    checkout: Path, private_cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(native_hooks, "lookup_guidance", lambda *args, **kwargs: Guidance(RULE))
+    payload = event("copilot", "after", checkout)
+
+    class BrokenOutput(io.StringIO):
+        def flush(self) -> None:
+            raise BrokenPipeError
+
+    with pytest.raises(BrokenPipeError):
+        native_hooks.run_native_hook(
+            "copilot",
+            "after",
+            checkout,
+            stdin=io.StringIO(json.dumps(payload)),
+            stdout=BrokenOutput(),
+        )
+    assert invoke("copilot", "after", checkout, payload) == {"additionalContext": RULE}
+    (private_cache / "blocked").touch()
+    monkeypatch.setattr(
+        guidance_cache, "user_cache_path", lambda *args, **kwargs: private_cache / "blocked"
+    )
+    for _ in range(2):
+        assert invoke("copilot", "after", checkout, payload) == {"additionalContext": RULE}
+
+
+def test_invalid_input_and_unavailable_guidance_fail_open_without_echoing_payload(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def unavailable(*args: Any, **kwargs: Any) -> Guidance:
+        raise OSError("private error")
+
+    monkeypatch.setattr(native_hooks, "lookup_guidance", unavailable)
+    for raw in (
+        b"private prompt",
+        b"[]",
+        b"\xff",
+        b" " * 1048577,
+        json.dumps(event("copilot", "before", checkout)).encode(),
+    ):
+        output = io.StringIO()
+        assert (
+            native_hooks.run_native_hook(
+                "copilot", "before", checkout, guard=True, stdin=io.BytesIO(raw), stdout=output
+            )
+            == 0
+        )
+        assert json.loads(output.getvalue()) == {}
+    assert capsys.readouterr().err == ""

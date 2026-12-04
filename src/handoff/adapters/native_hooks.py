@@ -1,0 +1,152 @@
+"""Serve project decisions through the native command-hook protocol of each CLI."""
+
+import json
+import sys
+from pathlib import Path
+from typing import Any, BinaryIO, TextIO
+
+from handoff.adapters.guidance_cache import delivery_needed
+from handoff.adapters.hook_io import HookDeadline, deadline, read_event
+from handoff.application.agent_guidance import Guidance, lookup_guidance
+
+_EVENTS = {
+    "claude": {"start": "SessionStart", "before": "PreToolUse"},
+    "gemini": {"start": "SessionStart", "before": "BeforeTool", "after": "AfterTool"},
+    "copilot": {"start": "sessionStart", "before": "preToolUse", "after": "postToolUse"},
+}
+_EDIT_PATHS = {
+    "claude": {"Edit": "file_path", "Write": "file_path", "NotebookEdit": "notebook_path"},
+    "gemini": {"write_file": "file_path", "replace": "file_path"},
+    "copilot": {"edit": "path", "create": "path"},
+}
+
+
+def _text(value: object) -> str:
+    """Accept bounded host identifiers and paths without control characters."""
+    return (
+        value if isinstance(value, str) and 0 < len(value) <= 4096 and value.isprintable() else ""
+    )
+
+
+def _edit_path(provider: str, event: dict[str, Any], cwd: Path, root: Path) -> str | None:
+    copilot = provider == "copilot"
+    tool = event.get("toolName" if copilot else "tool_name")
+    if not isinstance(tool, str) or tool not in _EDIT_PATHS[provider]:
+        return None
+    args = event.get("toolArgs" if copilot else "tool_input")
+    if copilot and isinstance(args, str):
+        args = json.loads(args)
+    if not isinstance(args, dict):
+        return None
+    raw = _text(args.get(_EDIT_PATHS[provider][tool]))
+    if not raw:
+        return None
+    path = (cwd / raw).resolve()
+    return path.relative_to(root).as_posix() if path != root and path.is_relative_to(root) else None
+
+
+def _guidance(
+    provider: str,
+    phase: str,
+    event: dict[str, Any],
+    root: Path,
+    state_dir: Path | None,
+    guard: bool,
+) -> tuple[str, Guidance] | None:
+    expected = _EVENTS.get(provider, {}).get(phase)
+    if not expected:
+        return None
+    if provider == "copilot":
+        # Our installation uses native camelCase callbacks, never the VS Code alias format.
+        if "hook_event_name" in event or (phase == "start" and not _text(event.get("source"))):
+            return None
+        session = _text(event.get("sessionId"))
+    else:
+        if event.get("hook_event_name") != expected or event.get("mcp_context"):
+            return None
+        # Copilot can also load .claude/settings.local.json. Its compatibility
+        # payload omits this standard Claude field. Never open the transcript.
+        if provider == "claude" and "transcript_path" not in event:
+            return None
+        session = _text(event.get("session_id"))
+        if agent := _text(event.get("agent_id")):
+            # A subagent has its own context even if the host reuses the session ID.
+            session = json.dumps([session, agent]) if session else ""
+
+    raw_cwd = _text(event.get("cwd"))
+    if not raw_cwd or not Path(raw_cwd).is_absolute():
+        return None
+    cwd = Path(raw_cwd).resolve()
+    if not cwd.is_relative_to(root):
+        return None
+
+    path = None
+    if phase != "start":
+        if phase == "before" and provider != "claude" and not guard:
+            return None
+        if phase == "after":
+            result = event.get("toolResult" if provider == "copilot" else "tool_response")
+            if not isinstance(result, dict):
+                return None
+            if provider == "copilot" and result.get("resultType") != "success":
+                return None
+            if provider == "gemini" and result.get("error") is not None:
+                return None
+        path = _edit_path(provider, event, cwd, root)
+        if path is None:
+            return None
+    return session, lookup_guidance(root, path, state_dir=state_dir)
+
+
+def _response(provider: str, phase: str, context: str, question: str) -> dict[str, Any]:
+    """Delegate permissions to the host, apart from an explicit, interactive ask."""
+    if question and provider == "gemini":
+        # BeforeTool can display a message, but cannot ask for interactive approval.
+        return {"systemMessage": question}
+    fields: dict[str, str] = {}
+    if question:
+        fields.update(permissionDecision="ask", permissionDecisionReason=question)
+    if context:
+        fields["additionalContext"] = context
+    if not fields or provider == "copilot":
+        return fields
+    if provider == "claude":
+        fields["hookEventName"] = _EVENTS[provider][phase]
+    return {"hookSpecificOutput": fields}
+
+
+def run_native_hook(
+    provider: str,
+    phase: str,
+    root: Path,
+    *,
+    guard: bool = False,
+    state_dir: Path | None = None,
+    stdin: TextIO | BinaryIO | None = None,
+    stdout: TextIO | None = None,
+) -> int:
+    """Return one JSON object. Invalid events and unavailable guidance leave host defaults intact."""
+    output = stdout if stdout is not None else sys.stdout
+    try:
+        with deadline(3.0):
+            root = root.resolve()
+            # Hosts write UTF-8 even when the Windows terminal uses a legacy code page.
+            source = stdin if stdin is not None else getattr(sys.stdin, "buffer", sys.stdin)
+            event = read_event(source)
+            advice = _guidance(provider, phase, event, root, state_dir, guard)
+    except (Exception, HookDeadline):
+        # A crash in a Copilot pre-tool command denies the tool. Never surface
+        # arbitrary exception messages here: they can contain source or prompt text.
+        advice = None
+    if advice is None:
+        output.write("{}\n")
+        output.flush()
+        return 0
+    session, guidance = advice
+    context = guidance.context if phase != "before" or provider == "claude" else ""
+    question = guidance.question if guard and phase == "before" else ""
+    with delivery_needed(root, provider, session, context, restart=phase == "start") as needed:
+        response = _response(provider, phase, context if needed else "", question)
+        output.write(json.dumps(response) + "\n")
+        output.flush()
+    return 0
