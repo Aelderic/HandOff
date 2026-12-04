@@ -18,8 +18,8 @@ an optional hook integration. HandOff runs locally without a model or an API key
 On **macOS or Linux**, install Git and run these commands in a terminal.
 
 ```sh
-git clone https://github.com/Aelderic/HandOff.git
-cd HandOff
+git clone https://github.com/Aelderic/handoff.git
+cd handoff
 sh install.sh
 ```
 
