@@ -13,7 +13,7 @@ from handoff.application.context import (
 from handoff.domain.decisions import is_global, matches_scope
 from handoff.domain.models import validate_relative_path
 from handoff.infrastructure.agent_state import get_agent_state
-from handoff.infrastructure.git import register
+from handoff.infrastructure.git import Checkout, register
 
 
 @dataclass(frozen=True)
@@ -48,12 +48,14 @@ def lookup_guidance(
     *,
     state_dir: Path | None = None,
     provider: str | None = None,
+    checkout: Checkout | None = None,
 ) -> Guidance:
     """Resolve all files in one structured edit against the same version of the rules."""
     inputs = (path,) if isinstance(path, str) else path or ()
     for item in inputs:
         validate_relative_path(item)
-    checkout = register(root)
+    if checkout is None:
+        checkout = register(root)
     base = root.resolve().relative_to(checkout.root)
     paths = {(base / item).as_posix() for item in inputs}
     if state_dir is None and provider is not None:

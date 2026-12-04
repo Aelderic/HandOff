@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from handoff.application.agent_guidance import Guidance, lookup_guidance
+from handoff.infrastructure.git import register
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "examples/customer-project"
 SOURCE = "docs/decisions/customer-identifiers.md"
@@ -54,6 +55,7 @@ def test_multi_file_edit_returns_each_rule_once_and_previews_all_edited_records(
     )
     paths = ("customer_app/importer.py", SOURCE, "customer_app/reports.py", second, SOURCE)
     result = lookup_guidance(checkout, paths)
+    assert lookup_guidance(checkout, paths, checkout=register(checkout)) == result
     for text in ("Keep customer identifiers as strings.", "Use stable report labels."):
         assert result.context.count(text) == result.question.count(text) == 1
     assert SOURCE in result.question and second in result.question
